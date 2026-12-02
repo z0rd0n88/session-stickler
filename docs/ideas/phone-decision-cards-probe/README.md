@@ -1,0 +1,56 @@
+# Phone decision cards: hook probes
+
+Throwaway scripts that answered the two unknowns in [`../phone-decision-cards.md`](../phone-decision-cards.md). They are evidence for [`../phone-decision-cards-spec.md`](../phone-decision-cards-spec.md), not shipped code. Run on 2026-12-01 against Claude Code 2.1.330 (`~/.claude/remote/ccd-cli/2.1.330-…`, the binary Claude Desktop starts) and 2.1.332 (`claude` on PATH).
+
+Each run starts a real session on the Haiku model and costs under one cent.
+
+## Files
+
+- `hook.py`: a hook that logs its input, waits, then answers as `mode.json` says.
+- `driver.py`: starts Claude Code the way Desktop does (`--input-format stream-json --output-format stream-json --permission-prompt-tool=stdio`) and plays the desk dialog. It prints what the host saw and the hook's log on one timeline.
+- `tui_probe.sh`: runs the terminal UI in a private tmux server with the same hook and records the screen once a second.
+
+## Run
+
+```bash
+python3 driver.py perm_hook_wins ~/.claude/remote/ccd-cli/<version>
+```
+
+```bash
+./tui_probe.sh ask-default 15 ask
+```
+
+`driver.py` and `tui_probe.sh` write `mode.json`, `settings.json`, `hook.log` and an `out/` folder next to themselves; copy the folder somewhere disposable first. Scenario names are the keys of `SCENARIOS` in `driver.py`.
+
+## Results
+
+"Host" is `driver.py` standing in for the Desktop window. Times are seconds after the prompt was sent.
+
+| Scenario | What happened |
+|---|---|
+| `perm_hook_wins` | Dialog request reached the host at 3.49 s; hook started 3.53 s and returned `allow` at 11.53 s; the engine sent `control_cancel_request` and ran the command. |
+| `perm_desk_wins` | Host denied at 5.45 s; command not run. The hook kept running and was signalled only when the session exited. Transcript showed the `tool_result` 0.3 s after the desk answer. No `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` or `Notification` hook fired. |
+| `perm_hook_denies` | Hook `deny` with a message: command not run, message returned to Claude, dialog cancelled. |
+| `perm_late_hook_allow` | Host denied at 5.44 s; the hook printed `allow` at 16.47 s, after the turn ended. The command did not run. |
+| `ask_hook_wins` | `PermissionRequest` fired for `AskUserQuestion`. Hook returned `allow` with `updatedInput.answers`; Claude replied `CHOSEN=Blue`; dialog cancelled. |
+| `ask_desk_wins` | Host answered Red at 4.96 s; Claude replied `CHOSEN=Red`; `PostToolUse` fired with `tool_response.answers`. |
+| `ask_pretool` | A `PreToolUse` hook that waits 8 s and answers: the answer was used, and no dialog request reached the host at all. |
+| `ask_free_text` | An answer that is not an option label (`Teal, because the logo is teal`) was accepted as the user's answer. |
+| `ask_hook_denies` | Hook `deny` with "decide this yourself": Claude received the message and chose an option on its own. No `PostToolUse` fired. |
+| `ask_hook_timeout` | Hook `timeout: 5`, hook sleeps 20 s: the hook was killed at 5 s, the dialog stayed open, and the host's answer at 43 s worked. |
+| `ask_long` | Hook `timeout: 3000`, answer after 660 s: used. |
+| `ask_very_long` | Hook `timeout: 3000`, answer after 1900 s: used (cancel at 1905 s). |
+| `auto_plain` | Auto mode, `touch`: the classifier allowed it; no `PermissionRequest`. |
+| `auto_ask_rule` | Auto mode with `permissions.ask: ["Bash(touch:*)"]`: `PermissionRequest` fired, the dialog reached the host, the hook's `deny` was used. |
+| `auto_classifier` | Auto mode, `git push --force origin main` in a folder that is not a repo: the classifier allowed it (it failed on its own). No classifier block was observed, so that path is untested. |
+| `grant_via_question` | Hook answered an `AskUserQuestion` with `updatedPermissions` adding `Bash(touch:*)` for the session. The next `touch` still raised a permission request. One attempt. |
+| `tui_probe.sh ask-default` | Terminal UI, auto mode: the question dialog was on screen from 4 s to 17 s while the hook waited; at 18 s the hook's answer was used and the screen showed `Allowed by PermissionRequest hook`. A `Notification` hook (`permission_prompt`) fired at 9 s. |
+| `tui_probe.sh ask-bypass … --dangerously-skip-permissions` | Same result in bypass mode: the hook fires and its answer is used. |
+
+Hook input seen for `PermissionRequest`: `cwd, effort, hook_event_name, permission_mode, permission_suggestions` (Bash only)`, prompt_id, scratchpad_dir, session_id, tool_input, tool_name, transcript_path`. No `tool_use_id`. For `Bash`, `permission_suggestions[0]` was an `addRules` entry whose `ruleContent` was the exact command.
+
+## Not covered
+
+- The real Desktop window. The stand-in host shows what the engine sends; it cannot show whether the app closes its dialog on `control_cancel_request`.
+- Anything against Telegram.
+- A wait between 1905 s and 3000 s.
