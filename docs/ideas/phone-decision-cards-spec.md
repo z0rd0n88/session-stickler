@@ -1,6 +1,6 @@
 # Spec — Phone Decision Cards
 
-Status: ready to build. Blueprint approved by the user on 2026-12-01. Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
+Status: **under revision, not ready to build.** An adversarial review found 31 issues; the fixes and the user's five decisions on them are listed in [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md) and are not yet applied to the text below. Blueprint approved by the user on 2026-12-01. Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
 
 ## 1. Executive Summary
 
@@ -136,7 +136,7 @@ Fleet and setup
 - GC-7: Tests need no Claude account and no network. `tests/cards-smoke.sh` follows the `ok`/`bad` pattern of `tests/smoke.sh:17-20` and ends with `<n> passed, <m> failed`.
 - GC-8: Bash entry scripts use `set -euo pipefail` and resolve `LIB` the way `bin/session-relay:35` does.
 
-`tests/cards-smoke.sh` carries a `constraints` group that checks GC-1 (every `import` in `lib/cards_*.py` and `lib/session_cards.py` is in `sys.stdlib_module_names`), GC-2 (`grep -rn "bypassPermissions\|dangerously-skip-permissions" bin/session-cards lib/cards_*.py lib/session_cards.py` finds nothing), GC-4 (the test token string appears in no file under the state directory) and NFR-4. Each phase restates it as its last criterion.
+`tests/cards-smoke.sh` carries a `constraints` group that checks GC-1 (every `import` in `lib/cards_*.py` and `lib/session_cards.py` is in `sys.stdlib_module_names`), GC-2 (`grep -rn "bypassPermissions\|dangerously-skip-permissions" bin/session-cards lib/cards_*.py lib/session_cards.py` finds nothing), GC-4 (the test token string appears in no file under the state directory), GC-8 (`bin/session-cards` contains `set -euo pipefail`) and NFR-4. The script reaches only `127.0.0.1` (GC-7). Each phase restates the group as its last criterion.
 
 ## 5. Architecture & Design
 
@@ -211,7 +211,7 @@ Environment: `SESSION_CARDS=off` disables cards for one process tree. Test-only 
 
 ### State directory
 
-`${XDG_STATE_HOME:-$HOME/.local/state}/session-cards/`, mode 0700. It is not under `$XDG_RUNTIME_DIR` because decisions must survive a reboot. Every JSON file is written to a temp name and renamed, and has exactly one writer:
+`${XDG_STATE_HOME:-$HOME/.local/state}/session-cards/`, mode 0700. It is not under `$XDG_RUNTIME_DIR` because decisions must survive a reboot. Every JSON file is written whole to a temp name and renamed. Each has one writer, with two exceptions: `attended.json` (several writers, last write wins, which is right for a timestamp) and the decision log (appended under `flock`).
 
 | Path | Writer | Content |
 |---|---|---|
@@ -521,17 +521,17 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
     - `lib/session_cards.py`: `main(argv: list[str]) -> int`; `ensure_broker() -> None`; `handle_permission_request(ev: dict, config: dict) -> dict | None` (the object to print, or `None` for silence).
     - CLI: `session-cards hook` (stdin: hook JSON; dispatches on `hook_event_name`; unknown events exit 0 silently); `session-cards setup [--yes]` (exit 1 with a message naming the token path when the token is missing or `getMe` fails; takes `broker.lock` while it reads updates; asks to confirm the sender's name unless `--yes`).
     - `tests/fake-bin/fake-telegram <port-file>`: serves `/bot<token>/<method>` for `getMe`, `sendMessage`, `getUpdates`, `answerCallbackQuery`, `editMessageText`; test controls `POST /_test/tap {"chat_id", "message_id", "data"}`, `POST /_test/message {"chat_id", "text", "reply_to"}`, `GET /_test/calls` (list of `{"method", "params", "at"}`).
-- Gotchas: A request with more than one question, a multi-select question, or any tool other than `AskUserQuestion` exits 0 silently in this phase. At the deadline this phase writes `closed` reason `timeout` and exits 0 with no output.
+- Gotchas: A request with more than one question, a multi-select question, or any tool other than `AskUserQuestion` exits 0 silently in this phase. At the deadline this phase writes `closed` reason `timeout` and exits 0 with no output; the broker ends that card with `No answer after <N> min.` until Phase 5 extends the line. The session label is `basename(cwd)` until Phase 8.
 - Complexity: integration
 - Non-goals: typed replies, multi-select, desk detection, permission cards, unattended mode.
 - Depends on: none. Live check needs the human-only steps in §5.
 - Acceptance criteria:
-  - AC-1.1 (FR-1, FR-2, FR-25): Given the fake server and a config pointing at it, when `session-cards hook` receives a `PermissionRequest` event for `AskUserQuestion` with the one question `Which color?` (options Red, Blue) and the fake server injects a tap on `<request_id>:0:1` from the configured chat, then within 5 s the hook's stdout is exactly one JSON object whose `decision.behavior` is `allow`, whose `updatedInput.answers` is `{"Which color?": "Blue"}` and whose `updatedInput.questions` equals the input's; the fake server recorded one `sendMessage`, one `answerCallbackQuery` and one `editMessageText` ending in `Answered: Blue`.
+  - AC-1.1 (FR-1, FR-2, FR-25, GC-3, NFR-2): Given the fake server and a config pointing at it, when `session-cards hook` receives a `PermissionRequest` event for `AskUserQuestion` with the one question `Which color?` (options Red, Blue) and the fake server injects a tap on `<request_id>:0:1` from the configured chat, then within 3 s the hook's stdout is exactly one JSON object whose `decision.behavior` is `allow`, whose `updatedInput.answers` is `{"Which color?": "Blue"}` and whose `updatedInput.questions` equals the input's; the fake server recorded one `sendMessage`, one `answerCallbackQuery` and one `editMessageText` ending in `Answered: Blue`.
   - AC-1.2 (FR-9): Given the same pending request, when a tap arrives from a different chat id, then the hook prints nothing for 3 s and no `answers/` file exists; a following tap from the configured chat is accepted.
-  - AC-1.3 (FR-10): Given `CARDS_CONFIG` pointing at a missing file, when the same event is piped in, then the hook exits 0 within 1 s with empty stdout and the fake server recorded zero calls.
+  - AC-1.3 (FR-10, GC-3): Given `CARDS_CONFIG` pointing at a missing file, when the same event is piped in, then the hook exits 0 within 1 s with empty stdout and the fake server recorded zero calls.
   - AC-1.4 (FR-1, FR-2, FR-7) **live**: Given a real bot set up with `session-cards setup`, a tmux session started with `claude --settings <snippet file>`, and a Claude Desktop Code-tab session in a folder whose `.claude/settings.json` holds the snippet, when each is told `Use AskUserQuestion to ask "Which color?" with options Red and Blue, then reply CHOSEN=<label>` and the user taps Blue on the phone without touching the desk, then each session replies `CHOSEN=Blue` and its desk dialog closes with no desk input. Both hosts must pass; the PR records the two transcripts' `tool_result` lines.
-  - AC-1.5 (FR-28): Given the fake server holding one private message from chat 4242 and a token file, when `session-cards setup --yes` runs, then the config has `chat_id: 4242`, `enabled: true`, `wait_minutes: 30`, and stdout contains the snippet with the absolute path of `bin/session-cards` and `"timeout": 3000`. Given no token file, it exits 1, names the expected path, and writes no config.
-  - AC-1.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group: standard-library imports only, no `bypassPermissions` or `dangerously-skip-permissions` string in the new files, state dir 0700 and files 0600, the test token absent from the state dir.
+  - AC-1.5 (FR-28, GC-6): Given the fake server holding one private message from chat 4242 and a token file, when `session-cards setup --yes` runs, then the config has `chat_id: 4242`, `enabled: true`, `wait_minutes: 30`, and stdout contains the snippet with the absolute path of `bin/session-cards` and `"timeout": 3000`. Given no token file, it exits 1, names the expected path, and writes no config.
+  - AC-1.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group: standard-library imports only, no `bypassPermissions` or `dangerously-skip-permissions` string in the new files, `set -euo pipefail` in `bin/session-cards`, state dir 0700 and files 0600, the test token absent from the state dir.
 
 ### Phase 2 — Complete question cards
 
@@ -554,7 +554,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-2.3 (FR-3): Given a pending question card, when a message `Teal, because the logo is teal` replies to it, then `answers` holds exactly that string.
   - AC-2.4 (FR-8): Given an answered request, when its card is tapped again, then the callback answer text is `This card is closed.` and no new `answers/` file appears. Given a text message that replies to nothing, the bot sends `Reply to a card to answer it.` and no request is answered.
   - AC-2.5 (FR-24, GC-5): Given a question of 5000 characters, then the sent text is at most 4096 characters, every `callback_data` is at most 64 bytes, no call to the fake server has `parse_mode`, and neither the event's `transcript_path` nor its full `cwd` appears in any call.
-  - AC-2.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-2.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 3 — Desk wins, and the broker survives
 
@@ -577,7 +577,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-3.3 (FR-25): Given two hooks started together for two session ids, then `broker.lock` names one live pid, both cards are sent, and each tap reaches its own hook. When that broker is killed while a request waits, a new broker holds the lock within 6 s and a tap is then answered. With `CARDS_IDLE_SECONDS=2`, the broker has exited 4 s after the last request closed.
   - AC-3.4 (FR-10): Given the fake server failing `sendMessage` with HTTP 500 on every call and `CARDS_WAIT_SECONDS=3`, then the hook exits 0 with empty stdout and never prints a decision. Given one HTTP 429 with `retry_after: 2`, the card is sent exactly once, at least 2 s after the failure.
   - AC-3.5 (NFR-1, NFR-3): Given three requests created at once, then consecutive `sendMessage` timestamps at the fake server are at least 1.0 s apart, and the first is within 3 s of its hook's start.
-  - AC-3.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-3.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 4 — Permission cards
 
@@ -598,7 +598,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-4.3 (FR-24): Given a `Bash` command of 1000 characters, the card shows its first 300 characters and `…`. Given a `Write` event, the card shows `file_path` and no part of `content`.
   - AC-4.4 (FR-30, FR-6): Given an `ExitPlanMode` event, the hook exits 0 with empty stdout, writes no request, and the fake server records no call. Given a text reply to a permission card, the bot sends `Use the buttons on a permission card.` and the hook prints nothing.
   - AC-4.5 (FR-6, FR-7) **live**: Given a real tmux session started with `--permission-mode default` and the snippet, when Claude is told to run `touch <file>` and the user taps Deny, then the file does not exist and the desk prompt has closed; repeated with Approve, the file exists.
-  - AC-4.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-4.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 5 — Unattended mode and the decision log
 
@@ -620,12 +620,12 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
 - Non-goals: the `Stop` gate and review marking; session approvals.
 - Depends on: Phase 4
 - Acceptance criteria:
-  - AC-5.1 (FR-11, FR-12): Given `CARDS_WAIT_SECONDS=2` and a question request nobody answers, then at the deadline stdout's `decision` is `deny` with a message that contains a `d-` id and `decided <that id>`; `decisions` lists that id with status `open`; `sessions/<sid>/unattended.json` exists; the card ends in `Decided without you.` Given a config with `wait_minutes: 90`, `session-cards status` prints a 45 minute window.
+  - AC-5.1 (FR-11, FR-12, GC-6): Given `CARDS_WAIT_SECONDS=2` and a question request nobody answers, then at the deadline stdout's `decision` is `deny` with a message that contains a `d-` id and `decided <that id>`; `decisions` lists that id with status `open`; `sessions/<sid>/unattended.json` exists; the card ends in `Decided without you.` Given a config with `wait_minutes: 90`, `session-cards status` prints a 45 minute window.
   - AC-5.2 (FR-13): Given a permission request nobody answers, then `decision` is `deny` with a message containing `denied as the safe default`, and the decision is listed with status `decided` and choice `denied`.
-  - AC-5.3 (FR-14): Given an unattended session and a wait window of 60 s, when a new question event arrives, then the hook prints `deny` within 2 s, a notice card with the single button `Wait for me again` is sent, and a decision is logged.
+  - AC-5.3 (FR-14, FR-27): Given an unattended session and a wait window of 60 s, when a new question event arrives, then the hook prints `deny` within 2 s, a notice card with the single button `Wait for me again` is sent, a decision is logged, and `session-cards status` shows that session as `unattended` with its unreviewed count.
   - AC-5.4 (FR-15): Given that notice card, when its button is tapped, then the next question event prints nothing for 2 s (it waits) and the card ends in `Waiting for you again.` The same return to waiting follows a `UserPromptSubmit` event, and a `PostToolUse` event for an answered `AskUserQuestion`.
   - AC-5.5 (FR-16, FR-22, FR-23): Given an `open` decision, when `session-cards decided <id> "Red" "matches the logo; safest"` runs, then it is listed as `decided` with that choice and reason. Given an unknown id, it exits 1 with `unknown decision` and the log is unchanged. Given an unattended session, a `Bash` permission event whose command is `<cli> decided <id> "Red" "why"` is allowed within 1 s with no card, and the same command with `&& rm -rf x` appended is not.
-  - AC-5.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-5.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 6 — The review gate
 
@@ -646,7 +646,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-6.3 (FR-19): Given a `decided` decision, when a `PostToolUse` event for `AskUserQuestion` carries the answer `Accept` to its review question, then its status is `accepted`; with the answer `Redo, use blue instead` the status is `redo` and `note` holds that text. An answer naming an unknown id, or a question whose header is not `Review`, changes nothing.
   - AC-6.4 (FR-20): Given two unreviewed decisions in a session, a `UserPromptSubmit` event for it prints text containing `2 unattended decision(s)`. Given unreviewed decisions from another session with the same `cwd`, a `SessionStart` event prints text containing `decisions --cwd`. With none, neither prints a reminder.
   - AC-6.5 (FR-12, FR-17, FR-19) **live**: Given a real tmux session with `wait_minutes: 1`, when Claude asks a question that nobody answers, then it decides, runs `decided`, and at the end its stop is blocked and a review card arrives; after the user taps Accept, `session-cards decisions` shows `accepted` and the session's last message has no `JOB NOT COMPLETE` line.
-  - AC-6.6 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-6.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 7 — Ask early, and approvals in one go
 
@@ -667,7 +667,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-7.2 (FR-22): Given a `PostToolUse` event for an `Approvals` question with options `git push`, `npm install`, `None` and the answer `git push, npm install`, when a `Bash` permission event with command `git push origin main` follows in that session, then the hook prints `allow` within 1 s, writes no request, the fake server records no call, and `auto-approved.jsonl` gains a line with the command and prefix.
   - AC-7.3 (FR-23): Given the same approvals, none of these is auto-approved (each creates a request): `git push origin main && rm -rf x`; `git push; ls`; `git push $(cat f)`; ``git push `id` ``; `git push > out`; `FOO=1 git push`; `git pushx`; `sudo git push`; a command with a line break after `git push`; a `Write` event whose `file_path` is `git push`; and `git push origin main` in a different session.
   - AC-7.4 (FR-12, FR-22): Given an `Approvals` question nobody answers, then at the deadline `decision` is `deny` with M-APPROVALS, the session is unattended, no decision is logged and no prefix is recorded.
-  - AC-7.5 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-7.5 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 8 — The tmux fleet and the docs
 
@@ -680,8 +680,8 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - Modify: `README.md:44-50` (toolkit row), `README.md:192-198` (tests), `README.md:200-206` (skills), `README.md:208-217` (security), `README.md:219-242` (layout), plus a new `### Phone decision cards` section under `## How it works`
   - Test: `tests/cards-smoke.sh`, `tests/smoke.sh`
 - Interfaces:
-  - Consumes: `session_label(cwd: str, env: Mapping[str, str]) -> str` — introduced here as a rename of Phase 1's inline `basename(cwd)` label; all card builders already take `label: str`.
-  - Produces: nothing later phases use.
+  - Consumes: `build_question_cards(tool_input, label, kind)` and `build_permission_card(tool_name, tool_input, label)`, which already take `label: str`.
+  - Produces: `session_label(cwd: str, env: Mapping[str, str]) -> str` in `lib/session_cards.py`, replacing the `basename(cwd)` label of Phases 1-7 at the one place the handler computes it.
 - Gotchas: `session-relay send` must keep refusing to press Enter in a dialog; only its message changes. A blast-off child is closed by its runner at its first stop (`README.md:115`), so its unreviewed decisions surface through R-START in a later session.
 - Complexity: mechanical
 - Non-goals: a `session-relay list` state for waiting cards; changing `session-switcher`'s wait; registering the hooks in `~/.claude/settings.json` (a separate ClaudeConfig PR using `setup`'s snippet).
@@ -691,7 +691,7 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
   - AC-8.2 (FR-25): Given a broker started by a hook, `python3 lib/session_panes.py tree <the hook's parent pid>` does not list the broker's pid, so a held session cannot freeze it.
   - AC-8.3 (FR-31): Given a fake child showing a permission dialog (`tests/smoke.sh:69`'s `ASK-PERMISSION` prompt), `session-relay send` still exits 5, sends nothing, and its message contains `Telegram card`; `tests/smoke.sh` ends with `0 failed`.
   - AC-8.4 (FR-27, FR-28): The README's toolkit table has a `bin/session-cards` row; its new section names every config key (`enabled`, `chat_id`, `wait_minutes`, `token_file`), every hook event in the snippet, and the three human-only setup steps; its security section says question text and up to 300 characters of a command leave the machine. `skills/session-cards/SKILL.md` has frontmatter `name: session-cards` and a description of at most 200 characters.
-  - AC-8.5 (GC-1, GC-2, GC-4, NFR-4): `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, 0700/0600 modes, token absent from state).
+  - AC-8.5 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ## 8. Risks & Mitigations
 
@@ -727,12 +727,12 @@ Derived criteria check: empty input (AC-1.3 no config; AC-2.2 Done with nothing 
 
 | FR | Criterion | Check | Test |
 |---|---|---|---|
-| FR-1, FR-2, FR-25 | AC-1.1 | One tap on Blue yields `allow` with `answers {"Which color?": "Blue"}`; one send, one callback answer, one closing edit | `tests/cards-smoke.sh` |
+| FR-1, FR-2, FR-25, GC-3, NFR-2 | AC-1.1 | Within 3 s, one tap on Blue yields `allow` with `answers {"Which color?": "Blue"}`; one send, one callback answer, one closing edit | `tests/cards-smoke.sh` |
 | FR-9 | AC-1.2 | A tap from another chat is ignored; the right chat is then accepted | `tests/cards-smoke.sh` |
-| FR-10 | AC-1.3 | No config: exit 0, empty stdout, zero Telegram calls | `tests/cards-smoke.sh` |
+| FR-10, GC-3 | AC-1.3 | No config: exit 0, empty stdout, zero Telegram calls | `tests/cards-smoke.sh` |
 | FR-1, FR-2, FR-7 | AC-1.4 | Live: tmux and Desktop both reply `CHOSEN=Blue` after a phone tap; desk dialog closes | manual |
-| FR-28 | AC-1.5 | `setup --yes` writes the config and prints the snippet; no token file exits 1 | `tests/cards-smoke.sh` |
-| GC-1, GC-2, GC-4, NFR-4 | AC-1.6, AC-2.6, AC-3.6, AC-4.6, AC-5.6, AC-6.6, AC-7.5, AC-8.5 | Smoke ends `0 failed` with the `constraints` group: stdlib imports, no bypass strings, 0700/0600, token absent | `tests/cards-smoke.sh` |
+| FR-28, GC-6 | AC-1.5 | `setup --yes` writes the config and prints the snippet with `"timeout": 3000`; no token file exits 1 | `tests/cards-smoke.sh` |
+| GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4 | AC-1.6, AC-2.6, AC-3.6, AC-4.6, AC-5.6, AC-6.6, AC-7.5, AC-8.5 | With no network or account, smoke ends `0 failed` with the `constraints` group: stdlib imports, no bypass strings, `set -euo pipefail`, 0700/0600, token absent | `tests/cards-smoke.sh` |
 | FR-5 | AC-2.1 | Two questions: no output until both cards are answered | `tests/cards-smoke.sh` |
 | FR-4 | AC-2.2 | Taps B, A, Done give `"A, B"`; empty Done is refused | `tests/cards-smoke.sh` |
 | FR-3 | AC-2.3 | A reply's text becomes the answer, word for word | `tests/cards-smoke.sh` |
@@ -748,9 +748,9 @@ Derived criteria check: empty input (AC-1.3 no config; AC-2.2 Done with nothing 
 | FR-24 | AC-4.3 | Command cut to 300 characters; `Write` shows the path, never content | `tests/cards-smoke.sh` |
 | FR-30, FR-6 | AC-4.4 | `ExitPlanMode`: no card; text reply to a permission card is refused | `tests/cards-smoke.sh` |
 | FR-6, FR-7 | AC-4.5 | Live: Deny leaves no file and closes the desk prompt; Approve creates the file | manual |
-| FR-11, FR-12 | AC-5.1 | Unanswered question: `deny` naming `decided <id>`, decision `open`, session unattended; window clamped to 45 | `tests/cards-smoke.sh` |
+| FR-11, FR-12, GC-6 | AC-5.1 | Unanswered question: `deny` naming `decided <id>`, decision `open`, session unattended; window clamped to 45 | `tests/cards-smoke.sh` |
 | FR-13 | AC-5.2 | Unanswered permission: `deny`, decision `decided` with choice `denied` | `tests/cards-smoke.sh` |
-| FR-14 | AC-5.3 | Unattended session: `deny` within 2 s, notice card, decision logged | `tests/cards-smoke.sh` |
+| FR-14, FR-27 | AC-5.3 | Unattended session: `deny` within 2 s, notice card, decision logged, `status` shows it unattended | `tests/cards-smoke.sh` |
 | FR-15 | AC-5.4 | `Wait for me again`, a desk prompt, or an answered question returns the session to waiting | `tests/cards-smoke.sh` |
 | FR-16, FR-22, FR-23 | AC-5.5 | `decided` records choice and reason; unknown id exits 1; the built-in prefix is allowed, with `&&` it is not | `tests/cards-smoke.sh` |
 | FR-17 | AC-6.1 | `Stop` blocks once with R-STOP; never when `stop_hook_active` or nothing is unreviewed | `tests/cards-smoke.sh` |

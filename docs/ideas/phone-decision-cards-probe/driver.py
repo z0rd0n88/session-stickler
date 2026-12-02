@@ -65,6 +65,13 @@ SCENARIOS = {
                                     "bash_behavior": "deny"}}),
     "perm_late_hook_allow": dict(prompt=BASH_PROMPT, desk=(3, "deny", None), hook_timeout=3000, linger=22,
                                  mode={"PermissionRequest": {"answer": True, "sleep": 14, "behavior": "allow"}}),
+    "ask_multi": dict(
+        prompt=("Use the AskUserQuestion tool exactly once, with two questions in that one call. Question 1: "
+                "'Which color?' header 'Color', options Red and Blue. Question 2: 'Which toppings?' header "
+                "'Toppings', multiSelect true, options Ham, Olives and Corn. Then reply with only: "
+                "COLOR=<color> TOPPINGS=<toppings exactly as given to you>."),
+        desk=None, hook_timeout=3000,
+        mode={"PermissionRequest": {"answer": True, "sleep": 3, "all": True}}),
     "ask_hook_timeout": dict(prompt=ASK_PROMPT, desk=(40, "allow", "Red"), hook_timeout=5,
                              mode={"PermissionRequest": {"answer": True, "sleep": 20, "label": "Blue"}}),
 }
@@ -94,7 +101,7 @@ json.dump(settings, open(settings_path, "w"))
 env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
 env["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
 cmd = [cli, "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
-       "--permission-prompt-tool=stdio", "--setting-sources=project", "--permission-mode=" + sc.get("pmode", "default"),
+       "--permission-prompt-tool=stdio", "--setting-sources=" + os.environ.get("PROBE_SOURCES", "project"), "--permission-mode=" + sc.get("pmode", "default"),
        "--model", "haiku", "--settings", settings_path]
 p = subprocess.Popen(cmd, cwd=PROJ, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.PIPE, text=True, bufsize=1)

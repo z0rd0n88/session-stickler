@@ -57,6 +57,10 @@ updated = None
 if tool == "AskUserQuestion" and behavior == "allow":
     q = ti["questions"][0]
     updated = dict(ti, answers={q["question"]: cfg.get("label", q["options"][-1]["label"])})
+    if cfg.get("all"):  # answer every question; a multi-select gets its first two labels joined with ", "
+        updated["answers"] = {
+            x["question"]: ", ".join(o["label"] for o in x["options"][:2]) if x.get("multiSelect")
+            else x["options"][-1]["label"] for x in ti["questions"]}
 
 if name == "PermissionRequest":
     decision = {"behavior": behavior}
