@@ -64,6 +64,7 @@ Runs of 2026-12-02, after the second review. Their output is kept in [`results/`
 |---|---|
 | `perm_desk_slow` | The host allowed a 40-second foreground command at 5.26 s. The transcript got no line for that call between the `tool_use` at 2.22 s and the `tool_result` at 45.34 s. The hook printed `deny` at 27.38 s, while the command ran: no effect, the command finished and the marker file exists. The hook was never signalled. A first attempt with `sleep 45` was blocked by a guard and ran in the background, so it showed nothing. |
 | `perm_hook_denies_linger` | The hook printed `deny` at 7.03 s and stayed alive until 19.03 s. The engine cancelled the dialog at 19.04 s and wrote the `tool_result` at 19.05 s: it acts on a hook's answer when the hook process exits, not when the answer is printed. The `tool_result` content was the hook's `message`, word for word. |
+| `ask_hook_denies` (re-run with the transcript shown) | The `tool_result` of the denied `AskUserQuestion` was the hook's `message`, word for word, 0.01 s after the hook's exit. |
 | `ask_hook_wins_auto`, `ask_hook_wins_accept` | `--permission-mode=auto` and `=acceptEdits`, the two modes the Desktop app was seen passing: `PermissionRequest` fired for `AskUserQuestion` and the hook's answer was used in both. |
 | `perm_accept_edits` | `--permission-mode=acceptEdits`, project settings only: `touch` raised `PermissionRequest`, the dialog reached the host, and the hook's `deny` was used. |
 

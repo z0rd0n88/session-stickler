@@ -1,0 +1,23 @@
+[   0.00s] prompt sent
+[   0.94s] system init version=2.1.330 mode=default has_AskUserQuestion=True
+[   2.96s] assistant tool_use AskUserQuestion {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Choose red"}, {"label": "Blue", "description": "Choose blue"}]}]}
+[   3.01s] ENGINE -> HOST control_request subtype=can_use_tool tool=AskUserQuestion id=<uuid> keys=['display_name', 'input', 'requires_user_interaction', 'subtype', 'tool_name', 'tool_use_id']
+[   7.05s] ENGINE -> HOST control_cancel_request id=<uuid>
+[   7.05s] tool_result is_error=True "No answer from the user within the wait window. Decide this yourself using your best judgment, say which option you chose, and continue."
+[  10.23s] assistant text: CHOSEN=Red
+[  11.78s] result subtype=success text=CHOSEN=Red
+--- marker exists: False
+--- hook log (seconds since prompt) ---
+[   2.99s] hook pid=728102 start PreToolUse AskUserQuestion input_keys=cwd,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,tool_use_id,transcript_path
+[   2.99s] hook pid=728102 passthrough PreToolUse AskUserQuestion
+[   3.02s] hook pid=728104 start PermissionRequest AskUserQuestion input_keys=cwd,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,transcript_path
+[   7.04s] hook pid=728104 end PermissionRequest AskUserQuestion output={"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "No answer from the user within the wait window. Decide this yourself using your best judgment, say which option you chose
+[   7.04s] hook pid=728104 printed PermissionRequest AskUserQuestion
+[  11.77s] hook pid=728194 start Stop None input_keys=background_tasks,cwd,effort,hook_event_name,last_assistant_message,permission_mode,prompt_id,scratchpad_dir,session_crons,session_id,stop_hook_active,transcript_path
+[  11.77s] hook pid=728194 passthrough Stop None
+--- transcript lines (seconds since prompt) ---
+[   0.90s] type=user subtype= attachment= toolUseID= blocks=[]
+[   2.95s] type=assistant subtype= attachment= toolUseID= blocks=['tool_use:toolu_014oyCxDFWhfKxyUD8TJbbir']
+[   7.05s] type=user subtype= attachment= toolUseID= blocks=['tool_result:toolu_014oyCxDFWhfKxyUD8TJbbir "No answer from the user within the wait window. Decide this yourself using your best judg']
+[  10.10s] type=assistant subtype= attachment= toolUseID= blocks=['thinking:']
+[  10.23s] type=assistant subtype= attachment= toolUseID= blocks=['text:']

@@ -42,7 +42,7 @@ SCENARIOS = {
                      mode={"PermissionRequest": {"answer": True, "sleep": 660, "label": "Blue"}}),
     "ask_very_long": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000, limit=2100,
                           mode={"PermissionRequest": {"answer": True, "sleep": 1900, "label": "Blue"}}),
-    "ask_hook_denies": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000,
+    "ask_hook_denies": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000, transcript=True,
                             mode={"PermissionRequest": {"answer": True, "sleep": 4, "behavior": "deny",
                                   "message": "No answer from the user within the wait window. Decide this yourself using your best judgment, say which option you chose, and continue."}}),
     "ask_free_text": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000,

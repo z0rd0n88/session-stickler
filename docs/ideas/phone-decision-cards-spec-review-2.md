@@ -115,6 +115,7 @@ Scripts and trimmed output are in [`phone-decision-cards-probe/`](phone-decision
 
 - `perm_desk_slow` (F2): confirmed. After the desk approved a 40-second command, the transcript got no line for that call until it finished, and a hook deny printed meanwhile did nothing.
 - `perm_hook_denies_linger` (F2): the engine acts on a hook's answer only when the hook process exits, so a hook cannot check its own result after printing.
+- `ask_hook_denies`, re-run (F2): a denied question's result in the transcript is the hook's message word for word, so the fix's check works for questions as well as commands.
 - `ask_hook_wins_auto`, `ask_hook_wins_accept`, `perm_accept_edits` (F8): questions reach the hook in `auto` and `acceptEdits` modes on the Desktop-style host; in `acceptEdits` an unlisted command raises a permission request.
 - F8: 13 Desktop engine processes were running, 10 with `--permission-mode=auto` and 3 with `--permission-mode=acceptEdits`.
 - F1: the second field of `$TMUX` is the tmux server's pid, and both launchers start a new server per run.
@@ -129,7 +130,7 @@ Scripts and trimmed output are in [`phone-decision-cards-probe/`](phone-decision
 | F3 | Every check can pass with no real session sending a card | Phase 9, FR-37, DR-21, G6, three live checks (AC-9.1 to AC-9.3). The Phase 8 non-goal is gone. |
 | F4 | `B-START` contradicts the fleet briefs | `B-START` states that cards override a brief's no-ask rule (DR-19). AC-7.2 runs a run-job child from the real brief template. Changing the templates is a named follow-up. |
 | F5 | Whoever holds the Telegram chat controls the sessions | Waived by the user. No change. The sender-id check (FR-9) and the setup code (FR-28) came from F26 and F22, not from this finding. |
-| F6 | A fleet child has no desk route back to attended | `session-cards attend`, terminal only (FR-36, AC-5.9). A desk answer and any phone answer now also set the mode back (FR-15). The transcript Risks row is corrected. |
+| F6 | A fleet child has no desk route back to attended | `session-cards attend`, terminal only (FR-36, AC-5.9), is the route back for a human at the machine. An answer to a request that is still waiting also sets the mode back (FR-15), but once a key is unattended its new requests are denied at once, so that seldom applies. The transcript Risks row is corrected. |
 | F7 | The own-CLI check refuses honest `decided` calls with `$` or `#` | M-QUESTION tells Claude to use plain words; a refused call gets M-OWNCLI and logs no decision (FR-22, AC-5.6). |
 | F8 | Mode claims weaker than stated | §3 lists the `--permission-mode` flag and the counts seen. V-22 and V-23 are new probes in the real modes. §5 says which mode each probe used and that `tui_probe.sh` passes none. DR-8 says its premise holds less well in `acceptEdits` sessions, with a Risks row. New probe output is kept. |
 | F9 | The guard hook does not protect the token | The claim is removed. Risks row 1 and DR-15 say a session can forge a signature with one `Bash` command. `CARDS_API_BASE` is honoured only together with `CARDS_STATE_DIR`. |

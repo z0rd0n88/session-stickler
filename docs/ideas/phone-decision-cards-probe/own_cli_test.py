@@ -45,6 +45,34 @@ bad = [
     f'{CLI} decided d-1 "unterminated',
     f"{CLI}",
 ]
+def refused_decided(command: str) -> bool:
+    """A `decided` call refused only for a forbidden character: gets the "rewrite it" message."""
+    if own_cli_call(command):
+        return False
+    softened = command
+    for ch in "`$\\#":
+        softened = softened.replace(ch, "_")
+    return own_cli_call(softened) and softened.split()[1] == "decided"
+
+
+rewrite = [
+    f'{CLI} decided d-1 "Red" "saves about $5 a month"',
+    f'{CLI} decided d-1 "Red" "matches issue #12"',
+    f'{CLI} decided d-1 "Use `ruff`" "it is installed"',
+]
+logged = [
+    f'{CLI} decided d-1 "Red" "why" && rm -rf x',
+    f'{CLI} decided d-1 "Red" "why"#;rm -rf x',
+    f"{CLI} decided d-1 $(rm -rf x) y",
+    f"{CLI} decisions; ls",
+    f"{CLI} attend",
+    f"{CLI} setup --yes",
+    f'{CLI} decided d-1 "Red" "two\nlines"',
+]
+for c in rewrite:
+    assert refused_decided(c), c
+for c in logged + good:
+    assert not refused_decided(c), c
 for c in good:
     assert own_cli_call(c), c
 for c in bad:
