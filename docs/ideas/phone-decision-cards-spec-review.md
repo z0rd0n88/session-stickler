@@ -73,58 +73,63 @@ Telegram Bot API — https://core.telegram.org/bots/api
 
 ## What was done
 
-**State on 2026-12-01: paused before the revision.** The spec file still holds the pre-review text. Nothing below is applied yet except where marked "done". Not pushed; PR description not updated.
+**State on 2026-12-01: every finding is applied to the spec or answered below.** The revised spec has not been reviewed again.
 
 ### The user's decisions on the review (2026-12-01)
 
 1. Front-loaded approvals: **drop from this spec** (F1, F5, F17, F25). Keep the ask-early instruction. A later spec tests what reduces prompts under auto mode first.
-2. Background children and "not complete until reviewed" (F2): **marker line now.** Once a session has unreviewed decisions, every reply it ends on finishes with `JOB NOT COMPLETE: unattended decisions await review.` Teaching blast-off and run-job to act on the line is a follow-up in their repos.
+2. Background children and "not complete until reviewed" (F2): **marker line now.** Once a session has unreviewed decisions, every reply it ends on finishes with `JOB NOT COMPLETE: unattended decisions await review.` Teaching blast-off and run-job to act on the line is a follow-up in their repo.
 3. Unattended state (F4): **shared by the whole job**, keyed by the job's tmux server name (`run-job-*`, `blast-off-*`, read from `$TMUX`). Desktop and one-off sessions stay per session.
 4. Approve on a card that cannot show everything (F6): **keep Approve** as first specified.
 5. Telegram unreachable, card never delivered (F20): **go unattended** at the deadline like any unanswered card.
 
 ### Follow-up probes run after the review (scripts in `phone-decision-cards-probe/`)
 
-- `ask_hook_wins` and `ask_desk_wins` re-run with `--setting-sources=user,project,local` (the user's real hooks loaded, including the Orca `PermissionRequest *` hook): both behaved as before. `perm_hook_wins` with user settings raised no prompt at all, because the user's own rules allow `touch` (F28).
+- `ask_hook_wins` and `ask_desk_wins` re-run with `--setting-sources=user,project,local` (the user's real hooks loaded, including the Orca `PermissionRequest *` hook): both behaved as before. `perm_hook_wins` with user settings raised no prompt at all, because the user's own rules allow `touch`, so a permission card beside the user's hooks is still untested (F28).
 - `ask_multi`: two questions in one call, the second multi-select; the hook answered `{"Which color?": "Blue", "Which toppings?": "Ham, Olives"}` and Claude received both (F29).
 - The hook's `tool_input` equals the transcript's `tool_use` input as parsed JSON, for `Bash` and `AskUserQuestion` (F12).
-- Channels docs read (F18): research preview; needs `claude --channels plugin:telegram@claude-plugins-official` at launch, which Desktop's fixed command line does not pass; docs list `Bash`, `Write`, `Edit` approvals, not questions; no unattended mode.
+- `tmux_env_probe.sh`: `$TMUX` and a variable set on the tmux window both reach a hook's environment (F4, F24).
+- `own_cli_test.py`: the own-CLI check that replaces the prefix matcher allows 3 commands and refuses 17, including `#;rm -rf x` (F1).
+- Channels docs read (F18): research preview; a session opts in at launch with `--channels`, which Desktop's fixed command line does not pass; the docs describe tool approval prompts, not questions; no unattended mode.
 - `UserPromptSubmit` also fires for scheduled tasks, background subagent reports and cross-session messages (F24, confirmed in the hooks docs).
 
-### Planned change per finding
+### What changed per finding
 
-| Finding | Plan |
-|---|---|
-| F1 | Matcher rejects `#` and sets `commenters = ""`. With approvals dropped it only guards the built-in `<cli> decided` / `<cli> decisions` prefixes; add the `#;` case to AC-5.5. Fold the matcher into `lib/session_cards.py` (`own_cli_call(command) -> bool`); drop `lib/cards_approvals.py`. |
-| F2 | Decision 2. New FR-32: M-QUESTION and M-PERMISSION tell Claude to end every reply with the marker line until reviewed. Live AC-6.5 checks `session-relay last` shows the line. DR-14. Runner changes are a non-goal with follow-up issues. |
-| F3 | R-START informs only: mention the unreviewed decisions to the user; do not ask the review questions unless the user asks. |
-| F4 | Decision 3. `mode_key(session_id, env)` in `lib/cards_decisions.py`; mode files under `sessions/<mode_key>/`; request record gains `mode_key`. DR-13. Fold the job-scope check into AC-5.3. |
-| F5, F17, F25 | Decision 1. Remove kind `approvals`, M-APPROVALS, `approvals.json`, `auto-approved.jsonl`, `record_approvals`, B-START line 2. Repurpose FR-22 (built-in own-CLI allow) and FR-23 (nothing else auto-allowed). Rewrite DR-8 as "deferred"; note the untested native route (echo `permission_suggestions` on the Bash request). Phase 7 becomes ask-early only. |
-| F6 | Decision 4. Keep Approve. Add the line `(first 300 of <n> characters shown)` when cut. Record in DR-9 and a Risks row. |
-| F7 | Notice requests keep the broker alive until tapped or 24 h old. At-once path: if `broker.lock` was free at hook start, start the broker, wait up to 5 s for `polled.json` newer than hook start, then re-check the mode. AC-5.4 runs with the broker exited. |
-| F8 | Live desk-wins AC in Phase 3 on both hosts. Live checks run with default setting sources (user settings loaded). Phase 8 gets a `[cross-repo]` live AC for a `session-switcher` child once the snippet is registered. Move the "broker not in the session's process tree" check into AC-3.3. |
-| F9 | Live AC in Phase 7: the first tool call of a job with an obvious open choice is `AskUserQuestion`. |
-| F10 | Remove FR-25 from AC-1.1. AC-1.4 adds "card arrives within 10 s". |
-| F11 | 429 → wait `retry_after`; other 4xx → log, do not retry that call; 5xx and network → backoff. Outcome answer cut to 200 characters. |
-| F12 | Scan the transcript once, then tail from a byte offset. Equality is parsed-JSON `==` (probed). Candidates are every matching `tool_use` without a result; the desk has answered when any gets one. |
-| F13 | Own marker `sessions/<session_id>/review-asked.json`. Block when unreviewed decisions exist and the marker is missing or older than the newest decision event or `attended.json`. Drop the `stop_hook_active` dependence. Rewrite AC-6.1. |
-| F14 | B-START wording reconciled with `~/.claude/AGENTS.md` prime directive 1 and the "one at a time" rule: ask up front the questions where a wrong guess is costly, one question per entry. |
-| F15 | AC-1.4 is strict: the Desktop dialog must close. If it does not, Phase 1 fails and goes back to the user. Fix the Risks row. |
-| F16 | State that partial ticks are lost on a broker restart. Timeout line for review cards: `No answer after <N> min. Still awaiting review.` Add `fork` to the SessionStart matcher. Add a stop-and-present gate after Phase 1. |
-| F18 | DR-1 gains the channels permission relay as a rejected alternative, with the reasons above. |
-| F19 | DR-6 gains "a short grace window" as a rejected alternative. |
-| F20 | Decision 5. New FR-33. FR-10 covers only no config, no token and hook exceptions. Rewrite AC-3.4 (never prints `allow`); AC-5.1 adds the never-delivered case. DR-16. |
-| F21 | Phase 4 also modifies `lib/cards_broker.py`; fix the manifest. |
-| F22 | Phase 1's broker includes idle exit and a fixed 2 s retry. |
-| F23 | "Six API methods". |
-| F24 | `UserPromptSubmit` marks attended only when the session is not a fleet child (`SWITCH_ID`, `JOB_DIR`, or a `run-job-*` / `blast-off-*` tmux server). Risks row for subagent reports in desktop sessions (safe direction: it waits longer). |
-| F26 | Fix §1 wording ("through the hook that raised it"). |
-| F27 | Signed files. `answers/<id>.json` and `reviewed` decision events carry an HMAC-SHA256 keyed with the bot token; the hook verifies and ignores unsigned ones. `sign(token, payload) -> str` in `lib/cards_store.py`. GC-4 amended: the hook reads the token only to verify. New FR-34, DR-15, a Risks row; AC-1.2 and AC-6.3 gain forged-file cases. |
-| F28 | done (probes re-run). Fix §5's wording: the probes used `--setting-sources=project` except the two re-runs. Add V-17. |
-| F29 | done (probe). Add V-18. |
-| F30 | Risks rows: auto mode's two-minute fallback prompt; run-job's child timeout against a 30-minute wait. |
-| F31 | Note the thin evidence for V-11 and V-15 in the transcript Risks row. Sandboxed network prompts become a non-goal. |
+| Finding | About | What changed in the spec |
+|---|---|---|
+| F1 | `#` bypass in the plain-command matcher | The prefix matcher is gone with approvals. What is left is `own_cli_call`: it rejects `#`, sets `commenters = ""`, and allows only `<cli> decided` and `<cli> decisions`. The `#;` case is in AC-5.5. `lib/cards_approvals.py` is removed from the manifest. |
+| F2 | A fleet child's `done.json` is written on the stop the review would block | Decision 2. FR-32 and DR-14: a fleet child's `Stop` is never blocked; its replies end with the marker line. Live AC-8.4 checks `session-relay last` shows the line. Runner changes are a named non-goal. |
+| F3 | R-START made later sessions wait and quit | R-START informs only. A new R-CARRY tells a fleet child to carry on. Only R-PROMPT, in a session the user typed into, asks for the review first (FR-20). |
+| F4 | Mode was per session, so each chain child waited | Decision 3. Mode key (§5 "State directory"), DR-13, AC-5.7. `$TMUX` reaching the hook is V-19. |
+| F5 | Approvals untested under the user's auto mode | Decision 1: approvals removed. Live checks now run with the user's settings loaded; AC-4.5 adds an `ask` rule so `touch` prompts. |
+| F6 | Approve on a card that shows 300 characters | Decision 4: Approve kept. The card now says `(first 300 of <n> characters shown)` or `(content not shown)` (FR-24, AC-4.3). Recorded in DR-9 and a Risks row. |
+| F7 | A late `Wait for me again` tap was read too late | The broker stays up while a notice card is open (FR-25, DR-2). An at-once decision first gives a fresh broker 5 s to read waiting taps (FR-14, `polled.json`). AC-5.4 runs with the broker killed. |
+| F8 | No live check under real settings or from a child | Live checks use default setting sources. New live desk-wins AC-3.6 on both hosts and live AC-8.4 from a `session-switcher` child. No live check from a run-job or blast-off child: stated as a non-goal of Phase 8 and a Risks row. |
+| F9 | AC-7.1 checked text, not behaviour | Live AC-7.2: the first tool call is one `AskUserQuestion`, in two of three runs. |
+| F10 | AC-1.1 claimed FR-25; G1's 10 s had no check | FR-25 removed from AC-1.1. AC-1.4 requires the card within 10 s. |
+| F11 | Broker retried every error forever; long outcome line | Error rules in §5 "Broker behaviour": 429 waits, other 4xx is logged and not retried, 5xx backs off. The `Answered:` line is cut to 200 characters (AC-2.3, AC-3.4). |
+| F12 | Desk detection left undecided | Read once, then tail from a byte offset; parsed-JSON equality (V-16); any matching open call counts; identical parallel calls share one outcome (handler step 6, DR-4). |
+| F13 | The Stop gate keyed on `stop_hook_active` | Own marker file `review-asked.json`; block again only after a new decision or a new prompt (FR-17, DR-7, AC-6.1). |
+| F14 | B-START conflicted with `AGENTS.md` | B-START rewritten: ask what would be costly to guess wrong, one question per call. Phase 7's gotcha names the two rules. |
+| F15 | AC-1.4 and the Risks table disagreed on a stale dialog | AC-1.4 is strict: a Desktop dialog that stays open fails Phase 1 (DR-12, Risks). |
+| F16 | Smaller undecided points | Taps and ticks are kept in `sent/<id>.json`, so a broker restart loses none (AC-2.1). Review cards time out with `Still awaiting review.` `fork` added to the `SessionStart` matcher. A stop-and-present gate follows Phase 1. |
+| F17 | The native approvals route was rejected too early | DR-8 rewritten as "deferred". It names echoing `permission_suggestions` and the `settings.json` allowlist as untested starting points for a later spec. |
+| F18 | Channels permission relay not mentioned | DR-1 records it as a rejected alternative with reasons (D-12). Rejected on the docs alone; not tested. |
+| F19 | DR-6 and DR-12 listed one alternative | DR-6 gains the short grace window. DR-12 is unchanged: only one alternative was ever on the table. |
+| F20 | AC-3.4 and AC-5.1 contradicted with Telegram down | Decision 5. FR-33, DR-16, AC-5.6. AC-3.4 now says "never prints `allow`", which stays true after Phase 5. FR-10 covers only a missing setup and hook errors. |
+| F21 | Phase 4 listed no broker change | Phase 4 modifies `lib/cards_broker.py`; the manifest says phases 2, 3, 4, 5. |
+| F22 | Phase 1's broker had no idle exit or retry | Phase 1's broker exits when idle and retries after a fixed 2 s; Phase 3 brings the full error rules. |
+| F23 | "Seven API methods" | Six, in DR-10 and the Risks row. |
+| F24 | `UserPromptSubmit` treated as "the user is back" | A prompt in a fleet child never changes the mode (FR-15, AC-5.4). In a Desktop session a scheduled task or subagent report still does: a Risks row, safe direction. |
+| F25 | Unattended sessions approved ticked prefixes | Gone with approvals. The only self-approval left is the own-CLI check (FR-22, FR-23). |
+| F26 | §1 and §5 disagreed on where Telegram is called | §1 now says the answer returns "through the hook that raised the request". |
+| F27 | The hook trusts files the gated session can write | Broker-written answer files are signed with the bot token (FR-34, DR-15, AC-1.2), and the snippet denies edits to the state and config folders. Review events are not signed, because the session can run the handler that writes them. Both residuals are the first Risks row. |
+| F28 | Probes did not use Desktop's setting sources | §5 now says which scenarios ran with which sources (V-17). The permission race beside the user's hook is listed under "Not verified" and is what AC-4.5 checks. |
+| F29 | Multi-question and multi-select never probed | Probed: V-18. |
+| F30 | Auto mode's two-minute fallback; runner timeouts | Two Risks rows (D-13; run-job's and blast-off's child timeout). |
+| F31 | Thin evidence on V-11 and V-15; sandboxed network prompts | Both facts say how thin they are, and the transcript Risks row repeats it. Sandboxed network prompts are a non-goal (D-10). |
 
-### Then
+### Checks after the revision
 
-Re-run the mechanical checks (`check_spec.py` logic: every FR has an AC, every AC cites a requirement, every AC is in the traceability table, phase sizes), sync the updated probe scripts and results into `phone-decision-cards-probe/`, commit, push, and update PR 19's description.
+- `python3 phone-decision-cards-probe/check_spec.py phone-decision-cards-spec.md`: 34 FRs, 47 acceptance criteria, no FR without a criterion, no criterion missing from the traceability table, every DR has a rejected alternative and a Risks row.
+- Every `V-`, `D-`, `DR-` and fixed-text name the spec cites is defined in it.

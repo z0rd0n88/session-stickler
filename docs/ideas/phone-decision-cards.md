@@ -1,6 +1,6 @@
 # Phone decision cards: confirmed intent
 
-Status: intent confirmed by the user on 2026-12-01. Spec: [`phone-decision-cards-spec.md`](phone-decision-cards-spec.md), which resolves both unknowns below by test. No code yet.
+Status: intent confirmed by the user on 2026-12-01. Spec: [`phone-decision-cards-spec.md`](phone-decision-cards-spec.md), which resolves both unknowns below by test. Front-loaded approvals (step 3 under "Fewer permission prompts") are deferred to a later spec by the user's decision of 2026-12-01. No code yet.
 
 Origin: the "decision cards" feature of [icons8/hub](https://github.com/icons8/hub), rebuilt on our own tooling so we don't take on Hub's risks (always-on `bypassPermissions`, self-updating from one upstream, its own Claude Code copy that skips our hooks and rules).
 
