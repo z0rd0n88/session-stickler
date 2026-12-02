@@ -2,7 +2,7 @@
 
 Run on 2026-12-01 by a fresh reviewer agent with no context beyond the spec path and the problem statement. It reviewed [`phone-decision-cards-spec.md`](phone-decision-cards-spec.md) at commit `273c967`, the revision made after the [first review](phone-decision-cards-spec-review.md). The reviewer's report is below, unedited apart from angle brackets that the tooling had escaped. 27 findings: 5 HIGH, 9 MEDIUM, 13 LOW, none CRITICAL.
 
-**State on 2026-12-01: nothing below is applied to the spec yet.** The findings are with the user to triage.
+**State on 2026-12-02: triaged with the user and applied to the spec, except F5, which the user waived.** What was done about each finding is in the table at the end. The second revision has not been reviewed again.
 
 ## The reviewer's report
 
@@ -98,3 +98,61 @@ Claude Code Remote Control — https://code.claude.com/docs/en/remote-control
 Agent SDK user input — https://code.claude.com/docs/en/agent-sdk/user-input
 Telegram Bot API — https://core.telegram.org/bots/api
 Telegram Bots FAQ — https://core.telegram.org/bots/faq
+
+## What was done
+
+### The user's decisions (2026-12-02)
+
+1. F3, no real session is ever checked: **add a rollout phase.** Phase 9 registers the hooks in the real settings and live-checks a Desktop session and a run-job child.
+2. F4, ask-early against the fleet briefs: **cards win.** A child may ask despite its brief's no-ask rule.
+3. F5, whoever holds the Telegram chat controls the sessions: the user answered **"Don't worry about this."** No change to the spec.
+4. F12, the ask-early wording. The user's answer, word for word: "It should run a trace through of the spec. Maybe even a very, very light prototype, pseudocode. I don't know what a good way would be to try and identify all possible questions, but we should try and do that." `B-START` now tells a session to trace the job for every question before it starts. "One question per call" is the spec's own reading of the user's standing one-at-a-time rule.
+5. F23, Remote Control. Told that Claude Code's own Remote Control already pushes questions and permission prompts to the Claude mobile app, the user chose **"Keep Telegram, carry on"**.
+
+### Probes and lookups run for the triage
+
+Scripts and trimmed output are in [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
+
+- `perm_desk_slow` (F2): confirmed. After the desk approved a 40-second command, the transcript got no line for that call until it finished, and a hook deny printed meanwhile did nothing.
+- `perm_hook_denies_linger` (F2): the engine acts on a hook's answer only when the hook process exits, so a hook cannot check its own result after printing.
+- `ask_hook_wins_auto`, `ask_hook_wins_accept`, `perm_accept_edits` (F8): questions reach the hook in `auto` and `acceptEdits` modes on the Desktop-style host; in `acceptEdits` an unlisted command raises a permission request.
+- F8: 13 Desktop engine processes were running, 10 with `--permission-mode=auto` and 3 with `--permission-mode=acceptEdits`.
+- F1: the second field of `$TMUX` is the tmux server's pid, and both launchers start a new server per run.
+- F4: both brief lines read in the templates. F11: neither launcher passes a `--permission-mode` flag. F24: the `updatedInput` line read in the hooks doc. F23: the Remote Control doc read.
+
+### What changed per finding
+
+| Finding | About | What changed in the spec |
+|---|---|---|
+| F1 | A job's unattended state carried over to its next run | The mode key now includes the tmux server's pid, which changes on each run (§5 "Mode key", DR-13, AC-5.8, AC-9.3). |
+| F2 | A desk approval of a slow command is not seen until it finishes | Confirmed by probe (V-20, V-21). An automatic decision is now `pending` until the transcript shows the hook's deny as the call's result; otherwise it is voided and the mode stays attended (FR-35, DR-17, AC-5.1 to AC-5.3). The spec says a card for such a call stays open and can show a wrong outcome. |
+| F3 | Every check can pass with no real session sending a card | Phase 9, FR-37, DR-21, G6, three live checks (AC-9.1 to AC-9.3). The Phase 8 non-goal is gone. |
+| F4 | `B-START` contradicts the fleet briefs | `B-START` states that cards override a brief's no-ask rule (DR-19). AC-7.2 runs a run-job child from the real brief template. Changing the templates is a named follow-up. |
+| F5 | Whoever holds the Telegram chat controls the sessions | Waived by the user. No change. The sender-id check (FR-9) and the setup code (FR-28) came from F26 and F22, not from this finding. |
+| F6 | A fleet child has no desk route back to attended | `session-cards attend`, terminal only (FR-36, AC-5.9). A desk answer and any phone answer now also set the mode back (FR-15). The transcript Risks row is corrected. |
+| F7 | The own-CLI check refuses honest `decided` calls with `$` or `#` | M-QUESTION tells Claude to use plain words; a refused call gets M-OWNCLI and logs no decision (FR-22, AC-5.6). |
+| F8 | Mode claims weaker than stated | §3 lists the `--permission-mode` flag and the counts seen. V-22 and V-23 are new probes in the real modes. §5 says which mode each probe used and that `tui_probe.sh` passes none. DR-8 says its premise holds less well in `acceptEdits` sessions, with a Risks row. New probe output is kept. |
+| F9 | The guard hook does not protect the token | The claim is removed. Risks row 1 and DR-15 say a session can forge a signature with one `Bash` command. `CARDS_API_BASE` is honoured only together with `CARDS_STATE_DIR`. |
+| F10 | AC-2.1 needed a broker restart that arrives in Phase 3 | The clause moved to AC-3.3. |
+| F11 | `ExitPlanMode` and MCP dialogs had no record | DR-20, the spec's own decision, with a Risks row. No unattended deny was added: it would leave the session stuck in plan mode. |
+| F12 | Ask-early was narrowed without a record | Decision 4. `B-START` rewritten around a trace (DR-18). §2 lists every departure from the intent doc with its record. |
+| F13 | `redo` counted as reviewed | `redo` stays unreviewed until a later Accept; the Stop gate blocks again after a Redo (FR-19, DR-7, AC-6.1, AC-6.3). The review card's body is built from the decision log (AC-6.2). |
+| F14 | A decision could not be voided or dismissed | `void` comes from settling (F2). `session-cards dismiss`, terminal only (FR-36). A review question is recognised by its id, not its header. R-START covers only decisions under 14 days old. |
+| F15 | The card showed an outcome before the hook confirmed it | The broker writes an outcome line only from the hook's `closed` file (§5 "Broker behaviour"). |
+| F16 | The session-end check assumed the hook's parent is the engine | The hook finds the engine process among its ancestors (handler step 6); AC-3.2 kills an engine above a shell. |
+| F17 | The closing edit could exceed 4096 characters | Card text is capped at 3800, option labels are cut, and a refused closing edit falls back to removing the buttons (FR-24, AC-2.5). |
+| F18 | NFR-1 and NFR-3 could not both hold | NFR-1 is the first card of a request; request cards go before notices (AC-3.5). |
+| F19 | One notice card per decision, with no cap | One notice card per mode key, edited for each new decision (FR-14, AC-5.4). DR-2 states the limit when blast-off kills the broker. |
+| F20 | Phone answers to part of a request were thrown away | The deny message names the answers already given (M-QUESTION, AC-5.10). |
+| F21 | A tap on a permission card did not set the mode back | Any accepted tap or reply does (FR-15, AC-5.5). |
+| F22 | `setup` took whichever chat wrote first | A one-time code confirms the chat; `--yes` works only in tests (FR-28, AC-1.5). |
+| F23 | Remote Control was never weighed | DR-1 records it as rejected by the user (D-15). |
+| F24 | "V-1 is not in the docs" was out of date | D-14 added; DR-1's consequences corrected. |
+| F25 | "At most one full wait per job" was untrue | The runner-timeout Risks row now says each return to attended allows another wait. |
+| F26 | Small points left to the implementer | Decided: sender and chat fields for taps and messages, an inaccessible message, `mode_key` before Phase 5, `setup` while a broker runs, log trimming. |
+| F27 | Three citations pointed at the wrong lines | Corrected in §3 and the request record table. |
+
+### Checks after the revision
+
+- `python3 phone-decision-cards-probe/check_spec.py phone-decision-cards-spec.md`: 37 FRs, 54 acceptance criteria, 21 decision records, 9 phases, 9 live criteria; no FR without a criterion, no criterion missing from the traceability table, and every cited `V-`, `D-`, `DR-` and fixed-text name is defined.
+- `python3 phone-decision-cards-probe/own_cli_test.py`: 3 commands allowed, 19 refused.
