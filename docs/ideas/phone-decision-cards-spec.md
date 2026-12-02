@@ -1,6 +1,6 @@
 # Spec — Phone Decision Cards
 
-Status: **revised after an adversarial review on 2026-12-01; the revision has not been re-reviewed.** Blueprint approved by the user on 2026-12-01. The review's 31 findings and what changed for each: [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md). Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md); one part of it, front-loaded approvals, is deferred by the user's decision (DR-8). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
+Status: **revised after an adversarial review on 2026-12-01; a second review the same day found 27 more issues (5 HIGH) that are not yet applied: [`phone-decision-cards-spec-review-2.md`](phone-decision-cards-spec-review-2.md). Not ready to build.** Blueprint approved by the user on 2026-12-01. The review's 31 findings and what changed for each: [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md). Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md); one part of it, front-loaded approvals, is deferred by the user's decision (DR-8). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
 
 ## 1. Executive Summary
 
