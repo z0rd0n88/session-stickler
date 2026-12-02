@@ -41,7 +41,7 @@ It is one new tool in this repo, `session-cards`, in Python standard library onl
 One user, one WSL2 machine, many sessions. Two hosts run the same engine:
 
 - **Desktop.** The app starts `~/.claude/remote/ccd-cli/<version>` with `--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio --setting-sources=user,project,local` and its own `--settings <json>` (read from this session's `/proc/<pid>/cmdline`, 2026-12-01). User-level hooks run there: this spec's own research session had its `Read` and `Bash` calls blocked by hooks from `~/.claude/settings.json`.
-- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`), each job on its own tmux server named `run-job-*` or `blast-off-*` (`lib/session_panes.py:210-215`). A blast-off child carries `JOB_DIR` (`lib/session_panes.py:273`) and is closed by its runner when its turn ends (`README.md:115`). A child's own `Stop` hook pipes the Stop event into `done.json` (`bin/session-switcher:88`); that file is what the parent, the runner and `session-relay last` read.
+- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`), each job on its own tmux server named `run-job-<name>-<hash>` or `blast-off-<name>` (read in the launchers on 2026-12-01: `scripts/run-job:64` of big-next-job in my-skills `48f0d00e3b78`, and `bin/blast-off:26`; `lib/session_panes.py:210-215` tells them apart the same way). Both launchers set `JOB_DIR` on each child's window (`scripts/run-job:161`, `lib/session_panes.py:273`). A blast-off child is closed by its runner when its turn ends (`README.md:115`). A child's own `Stop` hook pipes the Stop event into `done.json` (`bin/session-switcher:88`); that file is what the parent, the runner and `session-relay last` read.
 
 The user's `~/.claude/settings.json` already registers a `PermissionRequest` hook with matcher `*` (an Orca agent hook, timeout 10) and has `defaultMode: auto`. Several hooks on one event run side by side.
 
@@ -115,7 +115,7 @@ Ask early
 
 Fleet and setup
 
-- FR-26: The session label MUST show the folder name, plus the window name for a `session-switcher` child or the job name for a blast-off child.
+- FR-26: The session label MUST show the folder name, plus the window name for a `session-switcher` child or the job name for a run-job or blast-off child.
 - FR-28: `session-cards setup` MUST verify the token, discover the chat id, write the config, and print the `settings.json` snippet.
 - FR-31: `session-relay send`'s refusal for a child that shows a dialog SHOULD mention the Telegram card.
 
@@ -529,7 +529,7 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Context: The intent says only the question text leaves the machine, but cards from several sessions must be told apart and a permission cannot be judged blind.
 - Alternatives considered:
   - Strict (no label, tool name only) — rejected by the user: approving without seeing the command.
-  - Deny only on a card that cannot show the whole call — rejected by the user: the phone should always be able to approve.
+  - Deny only on a card that cannot show the whole call, as the review proposed — rejected by the user, who chose to keep Approve as first specified.
 - Consequences: Folder names and up to 300 characters of a command reach Telegram's servers. Approve on a cut card approves text the user has not seen.
 
 ### DR-10: Python standard library, bash smoke tests
@@ -555,13 +555,13 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Consequences: Phase 1 can fail on Desktop UI behaviour the probes could not see. If it does, work stops and goes back to the user.
 
 ### DR-13: The unattended state is shared by a whole job
-- Decision: The mode is stored under a mode key: the tmux server name for run-job and blast-off children, the session id otherwise. Only a tap, a real answer, or a prompt in a session that is not a fleet child sets it back to attended. Chosen by the user 2026-12-01.
+- Decision: The mode is stored under a mode key: the tmux server name for run-job and blast-off children, the session id otherwise. The shared key was chosen by the user 2026-12-01. Only a tap, a real answer, or a prompt in a session that is not a fleet child sets the mode back to attended; that rule is the spec's own answer to the review's finding on `UserPromptSubmit`.
 - Context: A big-next-job chain is many sessions. With a per-session mode each child would wait the full window on its first question. `UserPromptSubmit` also fires for prompts nobody typed (D-8), and `session-relay send` pastes prompts into children (`bin/session-relay:143-153`).
 - Rationale: The job's tmux server name is already how this repo tells runners apart (`lib/session_panes.py:210-215`), and it reaches the hook (V-19).
 - Alternatives considered:
   - One mode per session — rejected because a chain would wait 30 minutes per child.
   - One machine-wide "last time the user did anything" — rejected because a user busy in one Desktop session would keep an unrelated overnight job waiting on every question.
-- Consequences: A `session-switcher` child outside a job keeps its own mode. In a Desktop session a scheduled task or a subagent report still counts as a prompt and sets the mode back to attended with nobody there.
+- Consequences: A `session-switcher` child outside a job keeps its own mode. The key reads the server name only, so a job whose launcher does not name its server `run-job-*` or `blast-off-*` falls back to one mode per session. In a Desktop session a scheduled task or a subagent report still counts as a prompt and sets the mode back to attended with nobody there.
 
 ### DR-14: A fleet child carries a marker line instead of a review gate
 - Decision: In a fleet child the `Stop` hook never blocks. From its first unattended decision the child is told to end every reply with the marker line, so the reply its parent or runner reads says the job is not complete. Chosen by the user 2026-12-01 ("marker line now").
@@ -585,9 +585,9 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 ### DR-16: A card that was never delivered still ends in unattended mode
 - Decision: When Telegram is unreachable or refuses the card for the whole window, the deadline is handled like any unanswered card: unattended, decision logged. Chosen by the user 2026-12-01.
 - Context: The first draft said both "stay silent" and "deny and go unattended" for this case.
-- Rationale: The user is just as absent whether the card arrived or not, and the desk dialog was open for the whole window.
+- Rationale: The spec's own reading of the choice: the user is just as absent whether the card arrived or not, the desk dialog was open for the whole window, and staying silent would leave a job hanging on a network fault.
 - Alternatives considered:
-  - Stay silent at the deadline and leave the desk dialog open — rejected by the user: a job would hang all night on a network fault.
+  - Stay silent at the deadline and leave the desk dialog open — rejected by the user, who chose "go unattended".
 - Consequences: A Telegram outage turns a job unattended after one window. FR-10's silent exit now covers only a missing setup and the hook's own errors.
 
 ## 7. Implementation Plan
@@ -743,7 +743,7 @@ Live checks run a real `claude` with its default setting sources, so the user's 
   - AC-6.2 (FR-18): Given an unattended mode key and `CARDS_WAIT_SECONDS=3`, when an `AskUserQuestion` event with header `Review` and a question starting `[d-<id>]` arrives, then the hook prints nothing for 2 s, and at the deadline prints `deny` with M-REVIEW; no new decision is logged, the mode is unchanged, and the card ends in `Still awaiting review.`
   - AC-6.3 (FR-19): Given a `decided` decision, when a `PostToolUse` event for `AskUserQuestion` carries the answer `Accept` to its review question, then its status is `accepted`; with the answer `Redo, use blue instead` the status is `redo` and `note` holds that text. The same marking works when the event's session id differs from the session that logged the decision. An answer naming an unknown id, or a question whose header is not `Review`, changes nothing.
   - AC-6.4 (FR-20, FR-32): Given two unreviewed decisions in a session, a `UserPromptSubmit` event for it prints text containing `2 unattended decision(s)`, `before other work` and the marker line; with `SWITCH_ID` set it prints text containing `Do not ask the review questions now` and the marker line. Given unreviewed decisions from another session with the same `cwd`, a `SessionStart` event prints text containing `decisions --cwd` and `Do not ask the review questions unless`. With none, neither prints a reminder.
-  - AC-6.5 (FR-12, FR-17, FR-19, FR-32) **live**: Given a real tmux session started with `claude --settings <snippet file>` and `wait_minutes: 1`, when Claude asks a question that nobody answers, then it decides, runs `decided`, and ends its reply with the marker line; its stop is blocked and a review card arrives; after the user taps Accept, `session-cards decisions` shows `accepted` and the session's last message has no `JOB NOT COMPLETE` line.
+  - AC-6.5 (FR-12, FR-17, FR-19, FR-32) **live**: Given a real tmux session started with `claude --settings <snippet file>` and `wait_minutes: 1` in `config.json`, when Claude asks a question that nobody answers, then it decides, runs `decided`, and ends its reply with the marker line; its stop is blocked and a review card arrives; after the user taps Accept, `session-cards decisions` shows `accepted` and the session's last message has no `JOB NOT COMPLETE` line.
   - AC-6.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 7 — Ask early
@@ -785,7 +785,7 @@ Live checks run a real `claude` with its default setting sources, so the user's 
   - AC-8.1 (FR-26): Given `cwd` `/home/me/project`, the card's first line is `Question · project`; with `SWITCH_ID=switch.Xa91Qd` in the hook's environment it is `Question · project · sw-Xa91Qd`; with only `JOB_DIR=/jobs/api` it is `Question · project · job api`.
   - AC-8.2 (FR-31): Given a fake child showing a permission dialog (`tests/smoke.sh:69`'s `ASK-PERMISSION` prompt), `session-relay send` still exits 5, sends nothing, and its message contains `Telegram card`; `tests/smoke.sh` ends with `0 failed`.
   - AC-8.3 (FR-27, FR-28): The README's toolkit table has a `bin/session-cards` row; its new section names every config key (`enabled`, `chat_id`, `wait_minutes`, `token_file`), every hook event in the snippet, and the three human-only setup steps; its security section says question text and up to 300 characters of a command leave the machine, and that the review gate and signed answers are guardrails. `skills/session-cards/SKILL.md` has frontmatter `name: session-cards` and a description of at most 200 characters.
-  - AC-8.4 (FR-17, FR-26, FR-32) **live**: Given a throwaway folder whose `.claude/settings.json` holds the snippet and `wait_minutes: 1`, when `session-switcher` starts a child there with a brief that makes it ask one question and nobody answers, then the card's first line ends in `· sw-<id>`; the child decides and finishes without a review block; and `session-relay last <child>` prints a reply whose last line is the marker line.
+  - AC-8.4 (FR-17, FR-26, FR-32) **live**: Given a throwaway folder whose `.claude/settings.json` holds the snippet, and `wait_minutes: 1` in `config.json`, when `session-switcher` starts a child there with a brief that makes it ask one question and nobody answers, then the card's first line ends in `· sw-<id>`; the child decides and finishes without a review block; and `session-relay last <child>` prints a reply whose last line is the marker line.
   - AC-8.5 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ## 8. Risks & Mitigations
@@ -802,7 +802,7 @@ Live checks run a real `claude` with its default setting sources, so the user's 
 | A Telegram outage turns a job unattended after one window (DR-16). | Low / Medium | Questions get Claude's judgment and permissions are denied, both logged and reviewed; the desk dialog was usable throughout. |
 | One timeout makes every later child of that job decide at once (DR-13). | Medium / Medium | That is the user's choice; each decision sends a notice card with `Wait for me again`, and all are reviewed. |
 | In a Desktop session a scheduled task, a subagent report or a cross-session message counts as a prompt and sets the mode back to attended with nobody there (DR-13, D-8). | Medium / Low | The safe direction: the next request waits one window, then the job is unattended again. |
-| run-job and blast-off each run a timeout clock on a child (`README.md:114`; `JOB_CHILD_TIMEOUT`, `bin/session-airspace:19`); a child that waits 30 minutes on a card may hit it and be treated as a crash. | Medium / Medium | At most one full wait per job (DR-13). Set `wait_minutes` below the runner's timeout for such jobs. Teaching the runners about cards belongs to the same follow-up as the marker line. |
+| run-job and blast-off each run a timeout clock on a child (`JOB_CHILD_TIMEOUT`, default 14400 s in `scripts/run-job:71` and 7200 s in `bin/blast-off:23`); a wait on a card counts toward it, and a child that runs out is killed and replaced. | Low / Medium | The longest wait is 45 minutes and there is at most one full wait per job (DR-13). Keep `wait_minutes` well below a lowered `JOB_CHILD_TIMEOUT`. Teaching the runners about cards belongs to the same follow-up as the marker line. |
 | Auto mode's fallback prompt after three classifier blocks decides itself after two minutes (D-13); whether it raises `PermissionRequest` was never observed. | Low / Low | If it does, the card outlives the prompt by up to the window; the transcript watch closes it once the tool result is written, and a late tap has no effect (V-6). |
 | No live check runs from a run-job or blast-off child; AC-8.4 covers a `session-switcher` child only. | Medium / Medium | The mode key and label for those children are covered with fixtures (AC-5.7, AC-8.1) and V-19. The first real job after the hooks are registered is the check; `session-cards status` shows its cards. |
 | The broker dies with the session that started it, e.g. a blast-off child's systemd scope (DR-2). | Medium / Low | Every waiting hook restarts it within 5 s (AC-3.3), and an at-once decision first lets a fresh broker read waiting taps (AC-5.4). The offset file prevents replays. |
