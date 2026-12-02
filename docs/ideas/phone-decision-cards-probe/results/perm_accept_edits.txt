@@ -1,0 +1,15 @@
+[   0.00s] prompt sent
+[   0.71s] system init version=2.1.330 mode=acceptEdits has_AskUserQuestion=True
+[   2.45s] assistant tool_use Bash {"command": "touch <probe dir>/out/marker-perm_accept_edits", "description": "Create marker file via touch"}
+[   2.48s] ENGINE -> HOST control_request subtype=can_use_tool tool=Bash id=<uuid> keys=['blocked_path', 'description', 'display_name', 'input', 'permission_suggestions', 'subtype', 'tool_name', 'tool_use_id']
+[   6.52s] ENGINE -> HOST control_cancel_request id=<uuid>
+[   6.52s] tool_result is_error=True "denied by probe hook"
+[   7.70s] assistant text: DENIED
+[  10.59s] result subtype=success text=DENIED
+--- marker exists: False
+--- hook log (seconds since prompt) ---
+[   2.50s] hook pid=633890 start PermissionRequest Bash input_keys=cwd,effort,hook_event_name,permission_mode,permission_suggestions,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,transcript_path
+[   6.51s] hook pid=633890 end PermissionRequest Bash output={"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "denied by probe hook"}}}
+[   6.51s] hook pid=633890 printed PermissionRequest Bash
+[  10.58s] hook pid=634013 start Stop None input_keys=background_tasks,cwd,effort,hook_event_name,last_assistant_message,permission_mode,prompt_id,scratchpad_dir,session_crons,session_id,stop_hook_active,transcript_path
+[  10.58s] hook pid=634013 passthrough Stop None

@@ -85,3 +85,6 @@ try:
     log(what="printed", event=name, tool=tool)
 except Exception as e:  # stdout closed: the engine stopped listening
     log(what="print-failed", error=repr(e))
+if cfg.get("after"):  # stay alive after answering, to see whether the engine waits for the exit
+    time.sleep(cfg["after"])
+    log(what="exit-after-linger", event=name, tool=tool)

@@ -56,7 +56,22 @@ python3 driver.py perm_hook_wins ~/.claude/remote/ccd-cli/<version>
 | `tmux_env_probe.sh` | The hook wrote `TMUX=/tmp/tmux-1000/run-job-envprobe,<pid>,0` and `SWITCH_ID=switch.probe1`: both reach a hook's environment. Run twice, from a folder under `/tmp`. Run from inside this repo it prints nothing: Claude Code stops at an "Allow external CLAUDE.md file imports?" dialog before `SessionStart`. The output shows a literal `n` where a line break was meant. |
 | `own_cli_test.py` | `ok 3 allowed, 17 refused` on Python 3.12.3. |
 
-The raw logs of these runs lived in a temp folder and were not kept; this table is the record.
+The raw logs of the runs above lived in a temp folder and were not kept; this table is the record.
+
+Runs of 2026-12-02, after the second review. Their output is kept in [`results/`](results/), trimmed to the lines that matter, with ids, paths and the hook's environment removed.
+
+| Scenario | What happened |
+|---|---|
+| `perm_desk_slow` | The host allowed a 40-second foreground command at 5.26 s. The transcript got no line for that call between the `tool_use` at 2.22 s and the `tool_result` at 45.34 s. The hook printed `deny` at 27.38 s, while the command ran: no effect, the command finished and the marker file exists. The hook was never signalled. A first attempt with `sleep 45` was blocked by a guard and ran in the background, so it showed nothing. |
+| `perm_hook_denies_linger` | The hook printed `deny` at 7.03 s and stayed alive until 19.03 s. The engine cancelled the dialog at 19.04 s and wrote the `tool_result` at 19.05 s: it acts on a hook's answer when the hook process exits, not when the answer is printed. The `tool_result` content was the hook's `message`, word for word. |
+| `ask_hook_wins_auto`, `ask_hook_wins_accept` | `--permission-mode=auto` and `=acceptEdits`, the two modes the Desktop app was seen passing: `PermissionRequest` fired for `AskUserQuestion` and the hook's answer was used in both. |
+| `perm_accept_edits` | `--permission-mode=acceptEdits`, project settings only: `touch` raised `PermissionRequest`, the dialog reached the host, and the hook's `deny` was used. |
+
+Other facts gathered the same day, without a scenario:
+
+- 13 Desktop engine processes were running: 10 with `--permission-mode=auto`, 3 with `--permission-mode=acceptEdits` (`ps -eo pid,args | grep -E 'ccd-cli/[0-9]'`).
+- The second field of `$TMUX` is the tmux server's pid (`tmux display -p '#{pid}'` printed the same number), so it changes when a job's server is restarted.
+- Under Claude's `Bash` tool neither stdin nor stdout is a terminal (`sys.stdin.isatty()` and `os.isatty(1)` are both false).
 
 Hook input seen for `PermissionRequest`: `cwd, effort, hook_event_name, permission_mode, permission_suggestions` (Bash only)`, prompt_id, scratchpad_dir, session_id, tool_input, tool_name, transcript_path`. No `tool_use_id`. For `Bash`, `permission_suggestions[0]` was an `addRules` entry whose `ruleContent` was the exact command.
 

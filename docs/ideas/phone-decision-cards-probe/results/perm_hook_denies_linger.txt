@@ -1,0 +1,24 @@
+[   0.00s] prompt sent
+[   0.82s] system init version=2.1.330 mode=default has_AskUserQuestion=True
+[   2.96s] assistant tool_use Bash {"command": "touch <probe dir>/out/marker-perm_hook_denies_linger", "description": "Create marker file in probe2 out directory"}
+[   2.99s] ENGINE -> HOST control_request subtype=can_use_tool tool=Bash id=<uuid> keys=['blocked_path', 'description', 'display_name', 'input', 'permission_suggestions', 'subtype', 'tool_name', 'tool_use_id']
+[  19.04s] ENGINE -> HOST control_cancel_request id=<uuid>
+[  19.05s] tool_result is_error=True "denied by probe hook"
+[  20.21s] assistant text: DENIED
+[  22.15s] result subtype=success text=DENIED
+--- marker exists: False
+--- hook log (seconds since prompt) ---
+[   3.02s] hook pid=628567 start PermissionRequest Bash input_keys=cwd,effort,hook_event_name,permission_mode,permission_suggestions,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,transcript_path
+[   7.03s] hook pid=628567 end PermissionRequest Bash output={"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "denied by probe hook"}}}
+[   7.03s] hook pid=628567 printed PermissionRequest Bash
+[   9.01s] hook pid=628878 start Notification None input_keys=cwd,hook_event_name,message,notification_type,prompt_id,scratchpad_dir,session_id,transcript_path
+[   9.01s] hook pid=628878 passthrough Notification None
+[  19.03s] hook pid=628567 exit-after-linger PermissionRequest Bash
+[  22.14s] hook pid=629256 start Stop None input_keys=background_tasks,cwd,effort,hook_event_name,last_assistant_message,permission_mode,prompt_id,scratchpad_dir,session_crons,session_id,stop_hook_active,transcript_path
+[  22.14s] hook pid=629256 passthrough Stop None
+--- transcript lines (seconds since prompt) ---
+[   0.77s] type=user subtype= attachment= toolUseID= blocks=[]
+[   2.55s] type=assistant subtype= attachment= toolUseID= blocks=['thinking:']
+[   2.96s] type=assistant subtype= attachment= toolUseID= blocks=['tool_use:toolu_012FQ6mroY3fC5WC1WMf8a98']
+[  19.04s] type=user subtype= attachment= toolUseID= blocks=['tool_result:toolu_012FQ6mroY3fC5WC1WMf8a98 "denied by probe hook"']
+[  20.21s] type=assistant subtype= attachment= toolUseID= blocks=['text:']

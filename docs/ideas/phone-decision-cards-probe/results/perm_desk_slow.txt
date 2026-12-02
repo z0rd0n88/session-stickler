@@ -1,0 +1,22 @@
+[   0.00s] prompt sent
+[   0.68s] system init version=2.1.330 mode=default has_AskUserQuestion=True
+[   2.23s] assistant tool_use Bash {"command": "python3 -c 'import time; time.sleep(40)' && touch <probe dir>/out/marker-perm_desk_slow", "description": "Sleep 40 seconds then touch marker file"}
+[   2.26s] ENGINE -> HOST control_request subtype=can_use_tool tool=Bash id=<uuid> keys=['decision_reason_type', 'description', 'display_name', 'input', 'subtype', 'tool_name', 'tool_use_id']
+[   5.26s] HOST answered request <uuid>: allow 
+[  45.34s] tool_result is_error=False "(Bash completed with no output)"
+[  46.33s] assistant text: DONE
+[  48.45s] result subtype=success text=DONE
+--- marker exists: True
+--- hook log (seconds since prompt) ---
+[   2.29s] hook pid=627339 start PermissionRequest Bash input_keys=cwd,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,transcript_path
+[  27.38s] hook pid=627339 end PermissionRequest Bash output={"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "denied by probe hook"}}}
+[  27.38s] hook pid=627339 printed PermissionRequest Bash
+[  45.33s] hook pid=628076 start PostToolUse Bash input_keys=cwd,duration_ms,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,tool_response,tool_use_id,transcript_path
+[  45.33s] hook pid=628076 passthrough PostToolUse Bash
+[  48.44s] hook pid=628156 start Stop None input_keys=background_tasks,cwd,effort,hook_event_name,last_assistant_message,permission_mode,prompt_id,scratchpad_dir,session_crons,session_id,stop_hook_active,transcript_path
+[  48.44s] hook pid=628156 passthrough Stop None
+--- transcript lines (seconds since prompt) ---
+[   0.65s] type=user subtype= attachment= toolUseID= blocks=[]
+[   2.22s] type=assistant subtype= attachment= toolUseID= blocks=['tool_use:toolu_012XJbhXhb7f3dZXJkfro8kE']
+[  45.34s] type=user subtype= attachment= toolUseID= blocks=['tool_result:toolu_012XJbhXhb7f3dZXJkfro8kE "(Bash completed with no output)"']
+[  46.33s] type=assistant subtype= attachment= toolUseID= blocks=['text:']

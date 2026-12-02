@@ -72,6 +72,26 @@ SCENARIOS = {
                 "COLOR=<color> TOPPINGS=<toppings exactly as given to you>."),
         desk=None, hook_timeout=3000,
         mode={"PermissionRequest": {"answer": True, "sleep": 3, "all": True}}),
+    # The desk approves a slow command at 3 s; the hook answers deny at about 25 s, while the command
+    # still runs. Shows when the transcript first records the approval, and what a late deny does.
+    "perm_desk_slow": dict(
+        prompt=("Run exactly this one bash command in the foreground (not in the background) and nothing else: "
+                "python3 -c 'import time; time.sleep(40)' && touch {marker}\n"
+                "Then reply with the single word DONE, or DENIED if you were not allowed."),
+        desk=(3, "allow", None), hook_timeout=3000, linger=5, transcript=True,
+        mode={"PermissionRequest": {"answer": True, "sleep": 25, "behavior": "deny"}}),
+    # The hook prints deny at 4 s and then stays alive 12 s more. Shows whether the engine acts on the
+    # printed answer at once or only when the hook process exits.
+    "perm_hook_denies_linger": dict(prompt=BASH_PROMPT, desk=None, hook_timeout=3000, transcript=True,
+                                    mode={"PermissionRequest": {"answer": True, "sleep": 4, "behavior": "deny",
+                                                                "after": 12}}),
+    # The modes the Desktop app really passes (its sessions run with --permission-mode=auto or acceptEdits).
+    "ask_hook_wins_auto": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000, pmode="auto",
+                               mode={"PermissionRequest": {"answer": True, "sleep": 6, "label": "Blue"}}),
+    "ask_hook_wins_accept": dict(prompt=ASK_PROMPT, desk=None, hook_timeout=3000, pmode="acceptEdits",
+                                 mode={"PermissionRequest": {"answer": True, "sleep": 6, "label": "Blue"}}),
+    "perm_accept_edits": dict(prompt=BASH_PROMPT, desk=None, hook_timeout=3000, pmode="acceptEdits",
+                              mode={"PermissionRequest": {"answer": True, "sleep": 4, "behavior": "deny"}}),
     "ask_hook_timeout": dict(prompt=ASK_PROMPT, desk=(40, "allow", "Red"), hook_timeout=5,
                              mode={"PermissionRequest": {"answer": True, "sleep": 20, "label": "Blue"}}),
 }
@@ -212,3 +232,23 @@ for line in open(os.path.join(D, "hook.log")):
     if e["what"] == "end":
         extra = " output=" + json.dumps(e["output"])[:300]
     print(f"[{e['t'] - T0:7.2f}s] hook pid={e['pid']} {e['what']} {e.get('event', '')} {e.get('tool', '')}{extra}")
+    if e["what"] == "start" and e["input"].get("transcript_path"):
+        transcript_path = e["input"]["transcript_path"]
+
+if sc.get("transcript"):
+    # every transcript line with its own timestamp, to see what is written between approval and result
+    import datetime
+    print("--- transcript lines (seconds since prompt) ---")
+    for line in open(transcript_path):
+        m = json.loads(line)
+        ts = m.get("timestamp")
+        rel = (datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() - T0) if ts else float("nan")
+        blocks = []
+        c = (m.get("message") or {}).get("content")
+        if isinstance(c, list):
+            blocks = [f"{b.get('type')}:{b.get('id') or b.get('tool_use_id') or ''}"
+                      + (" " + json.dumps(b.get("content"))[:90] if b.get("type") == "tool_result" else "")
+                      for b in c if isinstance(b, dict)]
+        att = (m.get("attachment") or {}).get("type") or ""
+        print(f"[{rel:7.2f}s] type={m.get('type')} subtype={m.get('subtype') or ''} attachment={att} "
+              f"toolUseID={m.get('toolUseID') or ''} blocks={blocks}")
