@@ -40,3 +40,23 @@ for i, line in enumerate(t.splitlines(), 1):
     if re.search(r"TBD|TODO|FIXME|\bXXX\b|\.\.\.", line):
         print(f"  {i}: {line.strip()[:110]}")
 print("angle tokens:", sorted(set(re.findall(r"<[A-Za-z][A-Za-z _-]*>", t))))
+
+# identifiers: every cited V-, D-, DR- and fixed-text name is defined, and the marker line is spelled one way
+defined = {
+    "V": set(re.findall(r"^\| (V-\d+) \|", t, re.M)),
+    "D": set(re.findall(r"^\| (D-\d+) \|", t, re.M)),
+    "DR": set(drs),
+    "text": set(re.findall(r"^- \*\*((?:M|R|B)-[A-Z]+)\*\*", t, re.M)),
+}
+cited = {
+    "V": set(re.findall(r"\bV-\d+", t)),
+    "D": set(re.findall(r"(?<![A-Z])\bD-\d+", t)),
+    "DR": set(re.findall(r"\bDR-\d+", t)),
+    "text": set(re.findall(r"\b(?:M|R|B)-[A-Z]{4,}\b", t)),
+}
+for kind in defined:
+    print(f"{kind}: defined {len(defined[kind])}, cited but undefined {sorted(cited[kind] - defined[kind])}, "
+          f"defined but never cited elsewhere {sorted(i for i in defined[kind] if len(re.findall(re.escape(i) + r'(?![0-9A-Z])', t)) < 2)}")
+marker = "JOB NOT COMPLETE: unattended decisions await review."
+print("marker line written in full:", t.count(marker), "times; phases:", len(re.findall(r"^### Phase \d+", t, re.M)),
+      "; live criteria:", sorted(set(re.findall(r"(AC-\d+\.\d+) \([^)]*\) \*\*live\*\*", t))))

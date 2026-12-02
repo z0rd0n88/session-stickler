@@ -38,6 +38,8 @@ bad = [
     f"/tmp/evil/bin/session-cards decisions",
     f"{CLI} setup --yes",
     f"{CLI} hook",
+    f"{CLI} attend",
+    f"{CLI} dismiss d-1a2b3c4d",
     f"{CLI} decisions\nrm -rf x",
     f"sudo {CLI} decisions",
     f'{CLI} decided d-1 "unterminated',

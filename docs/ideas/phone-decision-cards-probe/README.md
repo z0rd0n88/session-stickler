@@ -54,7 +54,7 @@ python3 driver.py perm_hook_wins ~/.claude/remote/ccd-cli/<version>
 | `ask_multi` | Two questions in one call, the second multi-select. The hook answered `{"Which color?": "Blue", "Which toppings?": "Ham, Olives"}` and Claude received both. |
 | input match (one-off, not a scenario) | The `tool_input` in the hook log equalled the `input` of the transcript's `tool_use` line as parsed JSON, for `Bash` and `AskUserQuestion`. |
 | `tmux_env_probe.sh` | The hook wrote `TMUX=/tmp/tmux-1000/run-job-envprobe,<pid>,0` and `SWITCH_ID=switch.probe1`: both reach a hook's environment. Run twice, from a folder under `/tmp`. Run from inside this repo it prints nothing: Claude Code stops at an "Allow external CLAUDE.md file imports?" dialog before `SessionStart`. The output shows a literal `n` where a line break was meant. |
-| `own_cli_test.py` | `ok 3 allowed, 17 refused` on Python 3.12.3. |
+| `own_cli_test.py` | `ok 3 allowed, 19 refused` on Python 3.12.3. |
 
 The raw logs of the runs above lived in a temp folder and were not kept; this table is the record.
 
