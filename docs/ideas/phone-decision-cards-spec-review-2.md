@@ -155,5 +155,7 @@ Scripts and trimmed output are in [`phone-decision-cards-probe/`](phone-decision
 
 ### Checks after the revision
 
+These counts are from 2026-12-02, before the author's [trace](phone-decision-cards-trace.md) added to them.
+
 - `python3 phone-decision-cards-probe/check_spec.py phone-decision-cards-spec.md`: 37 FRs, 54 acceptance criteria, 21 decision records, 9 phases, 9 live criteria; no FR without a criterion, no criterion missing from the traceability table, and every cited `V-`, `D-`, `DR-` and fixed-text name is defined.
 - `python3 phone-decision-cards-probe/own_cli_test.py`: 3 commands allowed, 19 refused.

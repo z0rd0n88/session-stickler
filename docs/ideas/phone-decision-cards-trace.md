@@ -83,7 +83,7 @@ Small guess points with one sensible answer. Each is now written into the spec.
 | S3 | Old updates in the bot's queue (the `/start` message, the setup code) would be answered by the first broker with `Reply to a card to answer it.` | `setup` stores the offset past the last update it read. |
 | S4 | Running `setup` a second time: replace the config or refuse? | It replaces `chat_id` and keeps the other keys. |
 | S5 | A request with several questions: one decision or one per question? | One decision per request. Its prompt holds every question's text; `decided` records one free-text choice that covers them. |
-| S6 | A broker that dies between sending a card and recording it sends the card twice after a restart. | Accepted and stated. The old card stays without live effect: its request id is the same, so a tap on either answers the request once. |
+| S6 | A broker that dies between sending a card and recording it sends the card twice after a restart. | Accepted and stated. Both copies carry the same request id, so a tap on either answers the request once. |
 | S7 | A notice card is edited, not re-sent, so later decisions make no sound on the phone. | Intended (it was the fix for one card per decision), and now stated. |
 | S8 | A text reply to a notice card. | Treated like stray text: `Reply to a card to answer it.` |
 | S9 | A request still waiting when its job turns unattended keeps waiting to its own deadline. | Intended and now stated: its window started before the job went unattended. |
