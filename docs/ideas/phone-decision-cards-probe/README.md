@@ -9,6 +9,9 @@ Each run starts a real session on the Haiku model and costs under one cent.
 - `hook.py`: a hook that logs its input, waits, then answers as `mode.json` says.
 - `driver.py`: starts Claude Code the way Desktop does (`--input-format stream-json --output-format stream-json --permission-prompt-tool=stdio`) and plays the desk dialog. It prints what the host saw and the hook's log on one timeline.
 - `tui_probe.sh`: runs the terminal UI in a private tmux server with the same hook and records the screen once a second.
+- `tmux_env_probe.sh`: starts the terminal UI on a tmux server named `run-job-envprobe` with a `SessionStart` hook that writes its own `TMUX` and `SWITCH_ID`. No prompt is sent, so no model turn runs.
+- `own_cli_test.py`: runs the spec's own-CLI check (§5) against the allowed and refused commands of AC-5.5. Not shipped code.
+- `check_spec.py`: the mechanical cross-checks of the spec (`python3 check_spec.py ../phone-decision-cards-spec.md`).
 
 ## Run
 
@@ -46,6 +49,14 @@ python3 driver.py perm_hook_wins ~/.claude/remote/ccd-cli/<version>
 | `grant_via_question` | Hook answered an `AskUserQuestion` with `updatedPermissions` adding `Bash(touch:*)` for the session. The next `touch` still raised a permission request. One attempt. |
 | `tui_probe.sh ask-default` | Terminal UI, auto mode: the question dialog was on screen from 4 s to 17 s while the hook waited; at 18 s the hook's answer was used and the screen showed `Allowed by PermissionRequest hook`. A `Notification` hook (`permission_prompt`) fired at 9 s. |
 | `tui_probe.sh ask-bypass … --dangerously-skip-permissions` | Same result in bypass mode: the hook fires and its answer is used. |
+| `ask_hook_wins`, `ask_desk_wins` with `PROBE_SOURCES=user,project,local` | The user's own settings and hooks loaded, including an Orca `PermissionRequest *` hook: both behaved as above. |
+| `perm_hook_wins` with `PROBE_SOURCES=user,project,local` | No prompt at all: the user's own rules allow `touch`, so the command ran at once. A permission card beside the user's hooks is therefore untested. |
+| `ask_multi` | Two questions in one call, the second multi-select. The hook answered `{"Which color?": "Blue", "Which toppings?": "Ham, Olives"}` and Claude received both. |
+| input match (one-off, not a scenario) | The `tool_input` in the hook log equalled the `input` of the transcript's `tool_use` line as parsed JSON, for `Bash` and `AskUserQuestion`. |
+| `tmux_env_probe.sh` | The hook wrote `TMUX=/tmp/tmux-1000/run-job-envprobe,<pid>,0` and `SWITCH_ID=switch.probe1`: both reach a hook's environment. |
+| `own_cli_test.py` | `ok 3 allowed, 17 refused` on Python 3.12.3. |
+
+The raw logs of these runs lived in a temp folder and were not kept; this table is the record.
 
 Hook input seen for `PermissionRequest`: `cwd, effort, hook_event_name, permission_mode, permission_suggestions` (Bash only)`, prompt_id, scratchpad_dir, session_id, tool_input, tool_name, transcript_path`. No `tool_use_id`. For `Bash`, `permission_suggestions[0]` was an `addRules` entry whose `ruleContent` was the exact command.
 

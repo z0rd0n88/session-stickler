@@ -1,10 +1,10 @@
 # Spec — Phone Decision Cards
 
-Status: **under revision, not ready to build.** An adversarial review found 31 issues; the fixes and the user's five decisions on them are listed in [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md) and are not yet applied to the text below. Blueprint approved by the user on 2026-12-01. Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
+Status: **revised after an adversarial review on 2026-12-01; the revision has not been re-reviewed.** Blueprint approved by the user on 2026-12-01. The review's 31 findings and what changed for each: [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md). Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md); one part of it, front-loaded approvals, is deferred by the user's decision (DR-8). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
 
 ## 1. Executive Summary
 
-Every Claude Code session on this machine, in the Desktop app or in background tmux, sends a Telegram card when it is blocked on the user: a question (buttons or a typed reply) or a permission prompt (Approve or Deny). The answer goes back into that session through the same hook that sent the card, and the dialog at the desk stays usable, so whichever answers first wins. After 30 minutes with no answer the session goes unattended: it decides questions itself, denies permissions, logs each decision, and the job is not complete until the user has reviewed them.
+Every Claude Code session on this machine, in the Desktop app or in background tmux, sends a Telegram card when it is blocked on the user: a question (buttons or a typed reply) or a permission prompt (Approve or Deny). The answer goes back into that session through the hook that raised the request, and the dialog at the desk stays usable, so whichever answers first wins. After 30 minutes with no answer the job goes unattended: it decides questions itself, denies permissions, logs each decision, and ends every reply with a `JOB NOT COMPLETE` line until the user has reviewed those decisions.
 
 It is one new tool in this repo, `session-cards`, in Python standard library only, plus hook entries in the user's `settings.json`. A `PermissionRequest` hook waits for the answer. A small on-demand broker program is the only process that talks to Telegram.
 
@@ -16,22 +16,24 @@ It is one new tool in this repo, `session-cards`, in Python standard library onl
 
 - G1: a blocked session reaches the user's phone within 10 seconds, and a tap or reply unblocks it.
 - G2: the desk dialog keeps working; first answer wins, phone or desk.
-- G3: an unanswered session keeps going safely and leaves a reviewable record.
-- G4: a job is reported complete only after the user has reviewed every unattended decision.
-- G5: fewer permission prompts reach the user at all (ask early, front-loaded approvals).
+- G3: an unanswered job keeps going safely and leaves a reviewable record.
+- G4: a job is reported complete only after the user has reviewed every unattended decision. In a session the user talks to, the stop is blocked for the review. A background child cannot be held that way, so its reply carries a `JOB NOT COMPLETE` line instead (DR-14).
+- G5: questions reach the user early: a session asks what it can foresee before it starts work.
 
 **Non-goals**
 
 - Group chats, voice, an "I'm away" summary, stuck-session watching, finished or failed pings (intent doc, line 17).
+- Front-loaded approvals ("approve the risky actions in one go", intent doc, line 23). Deferred by the user on 2026-12-01 after the review; this is the one place the spec departs from the intent doc (DR-8).
+- Teaching run-job and blast-off to act on the `JOB NOT COMPLETE` line. That is a follow-up in big-next-job's repo (DR-14).
 - `ExitPlanMode` plan approvals and MCP elicitation dialogs: no card; they stay desk-only.
-- Prompts that auto mode's classifier blocks without asking: no prompt exists, so no card.
+- Prompts that auto mode's classifier blocks without asking, and a sandboxed command's network prompt: neither raises `PermissionRequest` (V-13, D-10), so no card.
 - A `session-relay list` state for "waiting on a card", and any change to `session-switcher`'s wait loop.
 - Running the `fewer-permission-prompts` skill and turning on auto mode. Both are one-off user actions (intent doc, lines 21-22); `permissions.defaultMode` is already `auto` in the user's `~/.claude/settings.json`.
 - Any code from icons8/hub, and any use of `bypassPermissions` or `--dangerously-skip-permissions`.
 
 **Success metrics**
 
-- Every acceptance criterion in §7 passes, including the three live checks (AC-1.4, AC-4.5, AC-6.5).
+- Every acceptance criterion in §7 passes, including the six live checks (AC-1.4, AC-3.6, AC-4.5, AC-6.5, AC-7.2, AC-8.4).
 - `tests/cards-smoke.sh` and the existing `tests/smoke.sh` both end with `0 failed`.
 
 ## 3. Users & Context
@@ -39,9 +41,9 @@ It is one new tool in this repo, `session-cards`, in Python standard library onl
 One user, one WSL2 machine, many sessions. Two hosts run the same engine:
 
 - **Desktop.** The app starts `~/.claude/remote/ccd-cli/<version>` with `--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio --setting-sources=user,project,local` and its own `--settings <json>` (read from this session's `/proc/<pid>/cmdline`, 2026-12-01). User-level hooks run there: this spec's own research session had its `Read` and `Bash` calls blocked by hooks from `~/.claude/settings.json`.
-- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`). A blast-off child carries `JOB_DIR` (`lib/session_panes.py:273`) and is closed by its runner when its turn ends (`README.md:115`).
+- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`), each job on its own tmux server named `run-job-*` or `blast-off-*` (`lib/session_panes.py:210-215`). A blast-off child carries `JOB_DIR` (`lib/session_panes.py:273`) and is closed by its runner when its turn ends (`README.md:115`). A child's own `Stop` hook pipes the Stop event into `done.json` (`bin/session-switcher:88`); that file is what the parent, the runner and `session-relay last` read.
 
-The user's `~/.claude/settings.json` already registers a `PermissionRequest` hook with matcher `*` (an Orca agent hook, timeout 10). Several hooks on one event run side by side.
+The user's `~/.claude/settings.json` already registers a `PermissionRequest` hook with matcher `*` (an Orca agent hook, timeout 10) and has `defaultMode: auto`. Several hooks on one event run side by side.
 
 ## 4. Requirements
 
@@ -54,8 +56,11 @@ The user's `~/.claude/settings.json` already registers a `PermissionRequest` hoo
 | card | One Telegram message with buttons. A request with N questions has N cards; a permission request has one. |
 | broker | The on-demand program that sends, reads and edits Telegram messages. |
 | wait window | How long a request waits for an answer. Default 30 minutes. |
-| attended / unattended | Session modes. A session starts attended. |
+| fleet child | A session started by `session-switcher`, run-job or blast-off: `SWITCH_ID` or `JOB_DIR` is set, or its tmux server is named `run-job-*` or `blast-off-*`. |
+| mode key | What the attended/unattended state is stored under: the tmux server name for a run-job or blast-off child, so the whole job shares it; the session id for every other session. |
+| attended / unattended | The two states of a mode key. It starts attended. |
 | decision | One logged choice made while unattended. |
+| marker line | The exact line `JOB NOT COMPLETE: unattended decisions await review.` |
 
 ### Functional
 
@@ -69,41 +74,44 @@ Question cards
 
 Permission cards
 
-- FR-6: The system MUST send one permission card with Approve and Deny buttons for every other permission prompt, and a tap MUST decide it.
+- FR-6: The system MUST send one permission card with Approve and Deny buttons for every other tool call that raises `PermissionRequest`, and a tap MUST decide it.
 
 Desk and safety
 
 - FR-7: The desk dialog MUST stay usable while a card waits. When the desk answers first, the card MUST be closed and marked `Answered at the desk`.
 - FR-8: A tap or reply on a closed card MUST NOT change any decision; the user sees `This card is closed.`
 - FR-9: The broker MUST act only on updates whose chat id equals the configured `chat_id`.
-- FR-10: On any failure (no config, no token, Telegram unreachable, an exception in the hook) the hook MUST exit 0 with empty stdout, so the desk dialog behaves as if the hook did not exist. It MUST NOT approve anything on failure.
-- FR-24: A card MUST contain only: the session label, the question header, text, option labels and descriptions; or for a permission card the tool name and a summary of at most 300 characters. It MUST NOT contain transcript text, file contents, the full working-directory path or environment values.
-- FR-25: Only the broker MUST talk to Telegram at run time. At most one broker runs. Any waiting hook MUST start one when none runs, and the broker MUST exit after 60 idle seconds.
+- FR-10: When cards are not set up or the hook itself fails (no config, `enabled` false, no `chat_id`, no readable token, an exception in the hook) the hook MUST exit 0 with empty stdout, so the desk dialog behaves as if the hook did not exist. It MUST NOT approve anything on failure.
+- FR-24: A card MUST contain only: the session label, the question header, text, option labels and descriptions; or for a permission card the tool name and a summary of at most 300 characters. It MUST NOT contain transcript text, file contents, the full working-directory path or environment values. When the summary is cut, or the call has content the card does not show, the card MUST say so.
+- FR-25: Only the broker MUST talk to Telegram at run time. At most one broker runs. Any waiting hook MUST start one when none runs. The broker MUST exit 60 seconds after the last pending request and the last open notice card are gone.
 - FR-29: When a session ends or its hook dies while a card waits, the card MUST be closed and marked `Session ended`.
 - FR-30: The hook MUST send no card for `ExitPlanMode`.
+- FR-34: The hook MUST act on an answer file only when it carries a valid signature made with the bot token (§5, "Signed answers"). It MUST ignore and log any other answer file.
 
 Unattended mode
 
 - FR-11: The wait window MUST default to 30 minutes and be configurable from 1 to 45 minutes.
-- FR-12: When a question request gets no answer in the wait window, the session MUST become unattended, the hook MUST tell Claude to decide for itself and record the choice, and a decision MUST be logged.
-- FR-13: When a permission request gets no answer in the wait window, the session MUST become unattended, the permission MUST be denied, and a decision MUST be logged.
-- FR-14: While a session is unattended, each new question or permission request MUST be decided at once (FR-12 and FR-13 behaviour without waiting), logged, and announced by a notice card.
-- FR-15: A session MUST return to attended when the user taps `Wait for me again` on a notice card, answers any of its questions, or submits a prompt at the desk.
+- FR-12: When a question request gets no answer in the wait window, its mode key MUST become unattended, the hook MUST tell Claude to decide for itself and record the choice, and a decision MUST be logged.
+- FR-13: When a permission request gets no answer in the wait window, its mode key MUST become unattended, the permission MUST be denied, and a decision MUST be logged.
+- FR-33: FR-12 and FR-13 MUST apply the same way when the card was never delivered because Telegram was unreachable or refused the message for the whole window.
+- FR-14: While a mode key is unattended, each new question or permission request under it MUST be decided at once (FR-12 and FR-13 behaviour without waiting), logged, and announced by a notice card. Before it decides at once, the hook MUST give a broker that was not running up to 5 seconds to read waiting Telegram updates, so an earlier `Wait for me again` tap counts.
+- FR-15: A mode key MUST return to attended when the user taps `Wait for me again` on one of its notice cards, answers a question from one of its sessions (phone or desk), or submits a prompt in a session that is not a fleet child. A prompt in a fleet child MUST NOT change the mode.
 - FR-16: `session-cards decided <decision_id> <choice> <why>` MUST record Claude's choice and reason on a decision.
-- FR-27: `session-cards status` SHOULD print the wait window, whether the broker runs, pending requests, and each known session's mode and unreviewed count.
+- FR-22: A `Bash` permission request whose command is exactly one plain call of `<cli> decided` or `<cli> decisions` MUST be approved without a card, attended or not.
+- FR-23: The hook MUST NOT approve any other request without a valid signed answer. A command that contains a shell operator, a substitution, `#`, a backslash or a line break is never a plain call.
+- FR-27: `session-cards status` SHOULD print the wait window, whether the broker runs, pending requests, and each known mode key's state and unreviewed count.
+- FR-32: From its first unattended decision until all of its decisions are reviewed, a session MUST be told to end every reply with the marker line: in the message that announces each decision, and again in each reminder (FR-20).
 
 Review
 
-- FR-17: When a session with unreviewed decisions tries to stop, the `Stop` hook MUST block the stop once and tell Claude to walk the user through each decision.
-- FR-18: A review question MUST never be decided automatically. With no answer in the wait window, Claude MUST be told to stop and report the job as not complete.
-- FR-19: An answer to a review question, from phone or desk, MUST mark that decision `accepted` or `redo`.
-- FR-20: While unreviewed decisions exist, each user prompt in that session, and each session start in the same folder, MUST add a reminder to Claude's context.
+- FR-17: When a session that is not a fleet child has unreviewed decisions and tries to stop, the `Stop` hook MUST block the stop and tell Claude to walk the user through each decision. It MUST block again only after a new decision or a new prompt from the user. In a fleet child the `Stop` hook MUST NOT block.
+- FR-18: A review question MUST never be decided automatically. With no answer in the wait window, Claude MUST be told to end its turn with the marker line.
+- FR-19: An answer to a review question, from phone or desk, MUST mark that decision `accepted` or `redo`, whichever session logged it.
+- FR-20: While a session has unreviewed decisions, each prompt in it MUST add a reminder to Claude's context: to do the review first in a session the user talks to, to carry on in a fleet child. Each session start in a folder with unreviewed decisions MUST add a reminder that informs only and does not start the review.
 
-Ask early and approvals
+Ask early
 
 - FR-21: At session start with cards enabled, the hook MUST add the ask-early block (§5, `B-START`) to Claude's context.
-- FR-22: The prefixes the user ticks in an `Approvals` question MUST be recorded for that session, and a later `Bash` permission request for one plain command that starts with a recorded prefix MUST be approved without a card and logged.
-- FR-23: The hook MUST NOT auto-approve a command that contains a shell operator, substitution or line break, or any tool other than `Bash`.
 
 Fleet and setup
 
@@ -113,10 +121,11 @@ Fleet and setup
 
 ### Interdependencies
 
-- FR-14 applies to request kinds `question`, `approvals` and `permission` only. Kind `review` always waits (FR-18).
-- The built-in and session approvals (FR-22) are checked before the attended/unattended branch, so an unattended session can still run `session-cards decided`.
-- A request is kind `review` only when every question in the call is a review question, and kind `approvals` only when every question has the header `Approvals`. A mixed call is kind `question`.
-- A deny produced by FR-12, FR-13 or FR-18 never runs the tool, so `PostToolUse` does not fire for it (V-10). Review marking and approvals recording therefore happen only on real user answers.
+- FR-14 applies to request kinds `question` and `permission` only. Kind `review` always waits (FR-18) and never changes the mode.
+- FR-22's check comes before the attended/unattended branch, so an unattended session can still run `session-cards decided`.
+- A request is kind `review` only when every question in the call is a review question. A mixed call is kind `question`.
+- A deny produced by FR-12, FR-13 or FR-18 never runs the tool, so `PostToolUse` does not fire for it (V-10). Review marking and the return to attended therefore happen only on real user answers.
+- The mode is shared per mode key (FR-12 to FR-15, FR-33). Decisions, the review gate and the marker line are per session (FR-17 to FR-20, FR-32).
 
 ### Non-functional
 
@@ -130,7 +139,7 @@ Fleet and setup
 - GC-1: `python3 >= 3.10`, standard library only. No pip packages. (This box has Python 3.12.3.)
 - GC-2: No `bypassPermissions`, no `--dangerously-skip-permissions`, no code from icons8/hub.
 - GC-3: The hook writes at most one JSON object to stdout and nothing else. Every error path exits 0 with empty stdout.
-- GC-4: The bot token is read only by the broker and `setup`. It never appears in a log, in argv, or in the state directory.
+- GC-4: The bot token is read by the broker and `setup`, and by the hook only to check an answer's signature (FR-34). It never appears in a log, in argv, or in the state directory.
 - GC-5: Telegram messages are plain text (no `parse_mode`), at most 4096 characters. `callback_data` is at most 64 bytes.
 - GC-6: The `PermissionRequest` hook entry uses `"timeout": 3000`. The wait window never exceeds 2700 seconds.
 - GC-7: Tests need no Claude account and no network. `tests/cards-smoke.sh` follows the `ok`/`bad` pattern of `tests/smoke.sh:17-20` and ends with `<n> passed, <m> failed`.
@@ -142,7 +151,7 @@ Fleet and setup
 
 ### Verified facts
 
-Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md). "Desktop-style host" is `ccd-cli` 2.1.330 started with Desktop's own flags and a script standing in for the app window. "TUI" is `claude` 2.1.332 in tmux.
+Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md). "Desktop-style host" is `ccd-cli` 2.1.330 started with Desktop's stream-json flags (`--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio`) and a script standing in for the app window. "TUI" is `claude` 2.1.332 in tmux. Every scenario ran with `--setting-sources=project`, so the user's own hooks were not loaded, except the re-runs in V-17.
 
 | # | Fact | Evidence |
 |---|---|---|
@@ -156,11 +165,15 @@ Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-d
 | V-8 | A hook killed by its `timeout` leaves the dialog open; the desk answer still works. | `ask_hook_timeout` |
 | V-9 | `decision.behavior: "deny"` with a `message` on `AskUserQuestion` returns the message to Claude as the tool error, and Claude chose an option itself. | `ask_hook_denies` |
 | V-10 | `PostToolUse` fires for an answered `AskUserQuestion` (desk or hook) with `tool_response.answers`. It does not fire after a deny. A desk deny of `Bash` fires no `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` or `Notification` hook on the Desktop-style host. | `ask_desk_wins`, `ask_free_text`, `ask_hook_denies`, `perm_desk_wins` |
-| V-11 | The transcript gains a `tool_result` line for the tool call about 0.3 s after the desk answers, for allow and deny. The assistant line holding the `tool_use` block is written before it. | `perm_desk_wins`, transcript dump of `grant_via_question` |
+| V-11 | The transcript gains a `tool_result` line for the tool call about 0.3 s after the desk answers, for allow and deny. The assistant line holding the `tool_use` block is written before it. One engine version only. | `perm_desk_wins`, transcript dump of `grant_via_question` |
 | V-12 | `PermissionRequest` input has `session_id`, `transcript_path`, `cwd`, `permission_mode`, `tool_name`, `tool_input` and no `tool_use_id`. The hook's environment has `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PROJECT_DIR`. | Any scenario's hook log |
-| V-13 | In auto mode a `permissions.ask` rule still raises `PermissionRequest`, and a hook deny is honoured. A call the classifier allows raises none. | `auto_ask_rule`, `auto_plain` |
-| V-14 | `updatedPermissions` (`addRules`, `Bash`, `touch:*`, destination `session`) returned on an `AskUserQuestion` request did not stop the next `touch` from prompting. | `grant_via_question` (one attempt) |
-| V-15 | Subagent transcripts live at `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl`. | `ls` of this session's project dir |
+| V-13 | In auto mode a `permissions.ask` rule still raises `PermissionRequest`, and a hook deny is honoured. A call the classifier allows raises none. No classifier block was observed. | `auto_ask_rule`, `auto_plain`, `auto_classifier` |
+| V-14 | `updatedPermissions` (`addRules`, `Bash`, `touch:*`, destination `session`) returned on an `AskUserQuestion` request did not stop the next `touch` from prompting. One attempt. | `grant_via_question` |
+| V-15 | Subagent transcripts live at `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl`. Seen in a directory listing only; no subagent probe ran. | `ls` of this session's project dir |
+| V-16 | The `tool_input` a `PermissionRequest` hook receives equals the `input` of the transcript's `tool_use` block as parsed JSON (`==`), for `Bash` and `AskUserQuestion`. | One-off comparison of the hook log's `tool_input` with the transcript's `tool_use` line, one run each; the output was not kept |
+| V-17 | With `--setting-sources=user,project,local` (the user's real hooks loaded, including the Orca `PermissionRequest *` hook) `ask_hook_wins` and `ask_desk_wins` behaved as in V-4 and V-5. `perm_hook_wins` raised no prompt in that run, because the user's own rules allow `touch`. | `PROBE_SOURCES=user,project,local` re-runs |
+| V-18 | One call with two questions, the second multi-select: the hook's `answers` `{"Which color?": "Blue", "Which toppings?": "Ham, Olives"}` reached Claude whole. | `ask_multi` |
+| V-19 | A hook's environment has `$TMUX` (`<socket path>,<pid>,<n>`; the socket's basename is the server name) and a variable set on the tmux window (`SWITCH_ID`). | `tmux_env_probe.sh` (a `SessionStart` hook, TUI) |
 
 From the docs, fetched 2026-12-01:
 
@@ -169,12 +182,23 @@ From the docs, fetched 2026-12-01:
 | D-1 | "For a call that reaches a `--permission-prompt-tool` or the Agent SDK's `canUseTool` callback, the hooks run alongside your host, and whichever decides first applies." | code.claude.com/docs/en/hooks |
 | D-2 | Hook `timeout` is in seconds; default 600 for `command` hooks. No maximum is documented. | same |
 | D-3 | "Hook entries merge across settings levels rather than replacing each other." | same |
-| D-4 | `Stop`: `{"decision": "block", "reason": "..."}` prevents stopping; `stop_hook_active` is true when Claude is already continuing because of a stop hook. | same |
+| D-4 | `Stop`: `{"decision": "block", "reason": "<text>"}` prevents stopping. Stop input carries `stop_hook_active` and `last_assistant_message`. "Claude Code applies an 8-consecutive-continuation cap". | same |
 | D-5 | Multi-select answers: "pass an array of labels or join them with `", "`". | code.claude.com/docs/en/agent-sdk/user-input |
 | D-6 | Bot API 10.5. `getUpdates`: "An update is considered confirmed as soon as getUpdates is called with an offset higher than its update_id"; updates "will not be kept longer than 24 hours"; "will not work if an outgoing webhook is set up". | core.telegram.org/bots/api |
 | D-7 | `sendMessage` text is "1-4096 characters"; `callback_data` is "1-64 bytes"; after a tap "Telegram clients will display a progress bar until you call answerCallbackQuery". | same |
+| D-8 | "`UserPromptSubmit` hooks don't fire only on prompts you type." They also run for a scheduled task, a background subagent reporting back, and a message another session sends. | code.claude.com/docs/en/hooks |
+| D-9 | "Rules are evaluated in order: deny, then ask, then allow." "`Edit` rules apply to all built-in tools that edit files." A `~/path` rule is home-relative. | code.claude.com/docs/en/permissions |
+| D-10 | "Claude Code doesn't run PermissionRequest hooks for a sandboxed command's network request." | code.claude.com/docs/en/hooks |
+| D-11 | `SessionStart` matcher values: `startup`, `resume`, `clear`, `compact`, `fork`. | same |
+| D-12 | Channels can relay permission prompts to a chat app. Channels are in research preview, a session opts in at launch with `--channels`, and the relay carries tool approval prompts with an `allow` or `deny` verdict. | code.claude.com/docs/en/channels-reference |
+| D-13 | Auto mode: after three classifier blocks in a row Claude Code prompts, and "you have two minutes to answer"; then it "blocks the action and Claude keeps working". | code.claude.com/docs/en/permission-modes |
 
-Not verified: that the real Desktop window closes its dialog on `control_cancel_request` (AC-1.4 checks it), and anything live against Telegram, which needs a bot token only the user can create.
+Not verified:
+
+- That the real Desktop window closes its dialog on `control_cancel_request` (AC-1.4 checks it).
+- A permission card racing beside the user's own `PermissionRequest` hook: V-17's permission run raised no prompt (AC-4.5 checks it).
+- The prompt auto mode falls back to after repeated classifier blocks (D-13): never observed, so whether it raises `PermissionRequest` is unknown.
+- Anything live against Telegram, which needs a bot token only the user can create.
 
 ### Component map
 
@@ -183,13 +207,13 @@ Claude Code session (Desktop or tmux)
   │ PermissionRequest / PostToolUse / Stop / UserPromptSubmit / SessionStart  (stdin JSON)
   ▼
 bin/session-cards hook  ──►  lib/session_cards.py        (one short-lived process per hook event)
-  │  writes requests/<id>.json, closed/<id>.json          reads answers/<id>.json
+  │  writes requests/<id>.json, closed/<id>.json          reads answers/<id>.json, checks its signature
   ▼
 state dir  ~/.local/state/session-cards/                  (files, one writer per file)
-  ▲  reads requests/, closed/        writes sent/, answers/, sessions/<sid>/attended.json
+  ▲  reads requests/, closed/        writes sent/, answers/, polled.json, sessions/<mode key>/attended.json
   │
 lib/cards_broker.py   (at most one, detached, started by any waiting hook, exits when idle)
-  │ HTTPS: sendMessage, getUpdates, answerCallbackQuery, editMessageText
+  │ HTTPS: sendMessage, getUpdates, answerCallbackQuery, editMessageText, editMessageReplyMarkup
   ▼
 Telegram Bot API  ◄──►  the user's phone
 ```
@@ -211,32 +235,35 @@ Environment: `SESSION_CARDS=off` disables cards for one process tree. Test-only 
 
 ### State directory
 
-`${XDG_STATE_HOME:-$HOME/.local/state}/session-cards/`, mode 0700. It is not under `$XDG_RUNTIME_DIR` because decisions must survive a reboot. Every JSON file is written whole to a temp name and renamed. Each has one writer, with two exceptions: `attended.json` (several writers, last write wins, which is right for a timestamp) and the decision log (appended under `flock`).
+`${XDG_STATE_HOME:-$HOME/.local/state}/session-cards/`, mode 0700. It is not under `$XDG_RUNTIME_DIR` because decisions must survive a reboot. Every JSON file is written whole to a temp name and renamed. Each has one writer, with three exceptions: `attended.json` (several writers, last write wins, which is right for a timestamp), `review-asked.json` (written by one handler, deleted by another) and the decision log (appended under `flock`).
 
 | Path | Writer | Content |
 |---|---|---|
 | `requests/<request_id>.json` | hook, once | request record (below) |
-| `sent/<request_id>.json` | broker | `{"message_ids": [int, ...]}`, one per card |
-| `answers/<request_id>.json` | broker | `{"values": [...], "at": float}`, one value per card |
+| `sent/<request_id>.json` | broker | the broker's progress on the request: `{"message_ids": [int], "values": [value or null], "ticks": [[key]], "error": str or null}`, one entry per card; rewritten after each tap, so a broker restart loses no tap. `error` is set when Telegram refused the send |
+| `answers/<request_id>.json` | broker | `{"values": [value], "at": float, "sig": str}`, one value per card |
 | `closed/<request_id>.json` | hook | `{"reason": "phone" \| "desk" \| "timeout" \| "session-ended", "at": float}` |
-| `sessions/<session_id>/unattended.json` | hook | `{"at": float}` |
-| `sessions/<session_id>/attended.json` | broker, or the `UserPromptSubmit` / `PostToolUse` handler | `{"at": float}` |
-| `sessions/<session_id>/approvals.json` | `PostToolUse` handler | `{"prefixes": [str, ...]}` |
-| `sessions/<session_id>/auto-approved.jsonl` | hook | one line per auto-approval: `{"at", "command", "prefix"}` |
+| `sessions/<mode_key>/unattended.json` | hook | `{"at": float}` |
+| `sessions/<mode_key>/attended.json` | broker, or the `UserPromptSubmit` / `PostToolUse` handler | `{"at": float}` |
+| `sessions/<session_id>/review-asked.json` | `Stop` handler; deleted by the `UserPromptSubmit` handler | `{"at": float}` |
 | `decisions/<session_id>.jsonl` | hook and CLI, append under `flock` | decision events (below) |
 | `offset` | broker | next `getUpdates` offset, as text |
+| `polled.json` | broker | `{"at": float}`, rewritten after each `getUpdates` batch has been handled |
 | `broker.lock` | broker | held with `flock` for the broker's life; holds its pid |
 | `broker.log`, `hook-errors.log` | broker, hook | diagnostics; never the token |
 
-A session is **unattended** when `unattended.json` exists and `attended.json` is missing or has a smaller `at`.
+**Mode key.** `mode_key(session_id, env)`: take `$TMUX` up to its first comma; when that path's basename starts with `run-job-` or `blast-off-`, the key is `job-<basename>`; otherwise it is `session_id` (V-19; the same names `lib/session_panes.py:210-215` uses). A mode key is **unattended** when its `unattended.json` exists and its `attended.json` is missing or has a smaller `at`.
+
+**Fleet child.** `is_fleet_child(env)` is true when `SWITCH_ID` or `JOB_DIR` is set, or the mode key starts with `job-`.
 
 Request record:
 
 | Field | Type | Values |
 |---|---|---|
 | `id` | str | `r-` + 8 hex digits |
-| `kind` | str | `question`, `review`, `approvals`, `permission`, `notice` |
+| `kind` | str | `question`, `review`, `permission`, `notice` |
 | `session_id` | str | from the hook input |
+| `mode_key` | str | as above |
 | `label` | str | session label |
 | `created`, `deadline` | float | epoch seconds; for `notice`, `deadline == created` |
 | `hook_pid` | int or null | pid of the waiting hook; null for `notice` |
@@ -246,6 +273,8 @@ Request record:
 Card object: `text` (str, at most 4096 chars), `mode` (`choice`: one tap completes the card; `multi`: taps toggle, `done` completes; `notice`: never completes), `accepts_text` (bool), `buttons` (list of `{"key": str, "text": str up to 40 chars, "value": str}`). The broker sends `callback_data = "<request_id>:<card index>:<key>"` (at most 20 bytes). Keys: `"0"` to `"3"` for options, `done` for multi-select, `a` and `d` for a permission card, `b` for a notice card.
 
 Answer values: a `choice` card's value is the tapped button's `value` or the reply text; a `multi` card's value is the list of ticked `value`s in option order, or the reply text.
+
+**Signed answers.** `sig` is the hex HMAC-SHA256 of `<request_id>` + `"\n"` + `json.dumps(values, sort_keys=True, separators=(",", ":"))`, keyed with the bot token's bytes. The hook recomputes it and compares with `hmac.compare_digest`. A file with a missing or wrong `sig` is ignored: one line goes to `hook-errors.log` and the hook keeps waiting. This stops a session from approving its own request by writing a file. It is a guardrail, not a boundary: see §8.
 
 Decision events, one JSON object per line: `{"event": "created", "id": "d-<8 hex>", "at", "session_id", "cwd", "kind": "question" | "permission", "prompt", "options": [str], "choice": str | null}`, `{"event": "decided", "id", "at", "choice", "why"}`, `{"event": "reviewed", "id", "at", "verdict": "accept" | "redo", "note"}`. Folded status:
 
@@ -264,49 +293,59 @@ Input fields used: `session_id`, `transcript_path`, `cwd`, `tool_name`, `tool_in
 
 1. `load_config()` returns `None` → exit 0, no output.
 2. `tool_name == "ExitPlanMode"` → exit 0, no output.
-3. `tool_name == "Bash"` and `approved_prefix(session_id, tool_input["command"])` is not `None` → print `allow`, append to `auto-approved.jsonl`, exit.
-4. Pick the kind. `AskUserQuestion`: `review` if every question has header `Review` and text matching `^\[(d-[0-9a-f]{8})\]`; `approvals` if every question has header `Approvals`; else `question`. Any other tool: `permission`.
-5. If the session is unattended and the kind is not `review`: log the decision (not for `approvals`), write a `notice` request, start the broker, print the deny for that kind, exit.
+3. `tool_name == "Bash"` and `own_cli_call(tool_input["command"])` → print `allow`, exit.
+4. Pick the kind. `AskUserQuestion`: `review` if every question has header `Review` and text matching `^\[(d-[0-9a-f]{8})\]`; else `question`. Any other tool: `permission`.
+5. If the mode key is unattended and the kind is not `review`: when `broker.lock` is free, start the broker, wait up to 5 s for a `polled.json` whose `at` is later than this hook's start, and read the mode again. Still unattended → log the decision, write a `notice` request, start the broker, print the deny for that kind, exit. Attended again → go on to step 6.
 6. Otherwise write the request, start the broker, and loop every 0.5 s until one of:
-   - `answers/<id>.json` exists → write `closed` reason `phone`, print the decision.
-   - **Desk answered** → write `closed` reason `desk`, exit 0 with no output. Detection: find the `tool_use_id` by scanning the transcript for the last `assistant` line with a `tool_use` block whose `name` equals `tool_name` and whose `input` equals `tool_input`; the desk has answered when a later line holds a `tool_result` block with that `tool_use_id`. The transcript is `transcript_path`, or `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl` when the input has `agent_id`. If no matching `tool_use` is found within 15 s, write one line to `hook-errors.log` and keep waiting without desk detection.
-   - Deadline reached → set the session unattended (not for `review`), log the decision (kinds `question` and `permission`), write `closed` reason `timeout`, print the deny for that kind.
+   - `answers/<id>.json` exists with a valid signature → write `closed` reason `phone`, print the decision.
+   - **Desk answered** → write `closed` reason `desk`, exit 0 with no output. Detection: read the transcript once from the start, then only the bytes appended since (keep a byte offset). A candidate is a `tool_use` block whose `name` equals `tool_name` and whose `input` equals `tool_input` as parsed JSON (V-16) and that has no `tool_result` yet. The desk has answered when any candidate gets a `tool_result` with its `tool_use_id`. Two identical calls open at once are not told apart: both cards close when either is answered. The transcript is `transcript_path`, or `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl` when the input has `agent_id`. If no candidate is found within 15 s, write one line to `hook-errors.log` and keep waiting without desk detection.
+   - Deadline reached, kind `question` or `permission` → set the mode key unattended, log the decision, write `closed` reason `timeout`, print the deny for that kind. This is the same whether or not `sent/<id>.json` shows a delivered card (FR-33).
+   - Deadline reached, kind `review` → write `closed` reason `timeout`, print the deny with M-REVIEW. No decision is logged and the mode does not change.
    - `os.getppid()` differs from its value at start, or SIGTERM / SIGHUP / SIGINT arrives → write `closed` reason `session-ended`, exit 0 with no output.
    - Every 5 s: start the broker again if `broker.lock` is free.
 7. Any uncaught exception → append the traceback to `hook-errors.log`, exit 0 with no output.
 
-Outputs (all inside `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": ...}}`):
+Outputs (all inside `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": <decision>}}`):
 
 | Case | `decision` |
 |---|---|
-| question answered | `{"behavior": "allow", "updatedInput": {...tool_input, "answers": {<question text>: <value>}}}`; a list value is joined with `", "` |
-| permission approved, or auto-approved | `{"behavior": "allow"}` |
+| question answered | `{"behavior": "allow", "updatedInput": <tool_input plus "answers": {<question text>: <value>}>}`; a list value is joined with `", "` (V-18) |
+| permission approved on the phone, or an own-CLI call (step 3) | `{"behavior": "allow"}` |
 | permission denied on the phone | `{"behavior": "deny", "message": "Denied by the user on their phone."}` |
-| automatic decision | `{"behavior": "deny", "message": <M-QUESTION, M-PERMISSION, M-APPROVALS or M-REVIEW>}` |
+| automatic decision | `{"behavior": "deny", "message": <M-QUESTION, M-PERMISSION or M-REVIEW>}` |
+
+### The other handlers
+
+All exit 0 with no output when `load_config()` returns `None`.
+
+- **`PostToolUse`** (matcher `AskUserQuestion`; fires only for a real answer, V-10): set the mode key attended. For each question with header `Review` and text starting `[<decision id>]`, record the review: verdict `accept` when the answer is exactly `Accept`, else `redo` with the answer as the note. The decision is found by its id in any session's log.
+- **`UserPromptSubmit`**: when the session is not a fleet child, set the mode key attended and delete `review-asked.json`. When this session has unreviewed decisions, print R-PROMPT, or R-CARRY in a fleet child.
+- **`SessionStart`**: print B-START. When this session has unreviewed decisions (a resume or a compaction), also print R-CARRY. When other sessions with the same `cwd` have unreviewed decisions, also print R-START.
+- **`Stop`**: print nothing when this session has no unreviewed decision or is a fleet child. Otherwise block when `review-asked.json` is missing or its `at` is older than this session's newest `created` decision event; on a block, write `review-asked.json` and print `{"decision": "block", "reason": <R-STOP>}`. The handler does not use `stop_hook_active`: other `Stop` hooks in the user's settings can set it, and its own marker file already stops a second block. The engine's continuation cap (D-4) is the backstop.
 
 ### Fixed texts
 
-`<cli>` is the absolute path of `bin/session-cards`. `<N>` is the wait window in minutes. `<lead>` is `No answer from the user after <N> minutes.` at a deadline and `The user is away and this session is unattended.` for an at-once decision.
+`<cli>` is the absolute path of `bin/session-cards`. `<N>` is the wait window in minutes. `<sid>` is the session id. `<marker>` is the marker line, `JOB NOT COMPLETE: unattended decisions await review.` `<lead>` is `No answer from the user after <N> minutes.` at a deadline and `The user is away and this job is unattended.` for an at-once decision.
 
-- **M-QUESTION**: `<lead> Decide this yourself using your best judgment, then record it by running: <cli> decided <decision_id> "<what you chose>" "<why>". Then continue the job. The user reviews every unattended decision before the job counts as complete.`
-- **M-PERMISSION**: `<lead> This was denied as the safe default (logged as <decision_id>). Do not retry it and do not work around it. Continue with the parts of the job that do not need it.`
-- **M-APPROVALS**: `<lead> Nothing was pre-approved. Continue; each risky action will be asked on its own.`
-- **M-REVIEW**: `No answer to the review. End your turn now and make the last line of your reply exactly: JOB NOT COMPLETE: unattended decisions await review.`
-- **R-STOP** (the `Stop` block reason): `<n> unattended decision(s) await the user's review, so this job is not complete. Run "<cli> decisions --unreviewed" to list them. For each one, ask the user with AskUserQuestion: header "Review", question text starting with the decision id in square brackets (for example "[d-1a2b3c4d] I chose Red because it matches the logo. Accept?"), and the two options "Accept" and "Redo". On Redo, redo that work the way the user's answer says. If a review question gets no answer, end your turn with the last line exactly: JOB NOT COMPLETE: unattended decisions await review.`
-- **R-PROMPT** (`UserPromptSubmit`): `Phone cards: <n> unattended decision(s) in this session await the user's review. Run "<cli> decisions --unreviewed" and ask the user about each one before other work: AskUserQuestion, header "Review", question starting with [<decision id>], options Accept and Redo.`
-- **R-START** (`SessionStart`): the same sentence with `in this session` replaced by `from other sessions in this folder` and the command `<cli> decisions --cwd "<cwd>" --unreviewed`.
+- **M-QUESTION**: `<lead> Decide this yourself using your best judgment, then record it by running: <cli> decided <decision_id> "<what you chose>" "<why>". Then continue the job. The user reviews every unattended decision before the job counts as complete. Until then, end every reply with this line exactly: <marker>`
+- **M-PERMISSION**: `<lead> This was denied as the safe default (logged as <decision_id>). Do not retry it and do not work around it. Continue with the parts of the job that do not need it. Until the user has reviewed this, end every reply with this line exactly: <marker>`
+- **M-REVIEW**: `No answer to the review. End your turn now and make the last line of your reply exactly: <marker>`
+- **R-STOP** (the `Stop` block reason): `<n> unattended decision(s) await the user's review, so this job is not complete. Run "<cli> decisions --session <sid> --unreviewed" to list them. For each one, ask the user with AskUserQuestion: header "Review", question text starting with the decision id in square brackets (for example "[d-1a2b3c4d] I chose Red because it matches the logo. Accept?"), and the two options "Accept" and "Redo". On Redo, redo that work the way the user's answer says. Once every decision is reviewed, stop adding the JOB NOT COMPLETE line. If a review question gets no answer, end your turn with the last line exactly: <marker>`
+- **R-PROMPT** (`UserPromptSubmit`, not a fleet child): `Phone cards: <n> unattended decision(s) in this session await the user's review. Run "<cli> decisions --session <sid> --unreviewed" and ask the user about each one before other work: AskUserQuestion, header "Review", question starting with [<decision id>], options Accept and Redo. Until all are reviewed, end every reply with this line exactly: <marker>`
+- **R-CARRY** (`UserPromptSubmit` in a fleet child; `SessionStart` of a session with its own unreviewed decisions): `Phone cards: <n> unattended decision(s) in this session await the user's review. Do not ask the review questions now. Carry on with the job and end every reply with this line exactly: <marker>`
+- **R-START** (`SessionStart`, other sessions' decisions): `Phone cards: <n> unattended decision(s) from other sessions in this folder await the user's review. Say so in your first reply and name this command: <cli> decisions --cwd "<cwd>" --unreviewed. Do not ask the review questions unless the user asks for the review.`
 - **B-START** (`SessionStart`, always when enabled):
 
   ```
   PHONE CARDS ACTIVE. Your questions and permission prompts reach the user's phone, and the user may be away.
-  1. At the start of a job, ask every question you can foresee with AskUserQuestion before you start work. Ask a later question the moment it comes up, never saved for the end.
-  2. If the job will need risky commands (push, install, delete), ask one AskUserQuestion with header "Approvals" and multiSelect true. Each option label is a command prefix such as "git push". With only one prefix, add the option "None".
-  3. If an answer tells you to decide yourself, decide, run the "decided" command it names, and continue.
+  1. Before you start a job, ask the questions where a wrong guess would be costly, with AskUserQuestion, one question per call. Ask a later question the moment it comes up, never saved for the end.
+  2. If an answer tells you to decide yourself, decide, run the "decided" command it names, and continue.
+  3. If an answer gives you a JOB NOT COMPLETE line, end every reply with that line until the user has reviewed your decisions.
   4. If a stop is blocked for a review, follow it. The job is not complete until every unattended decision is reviewed.
   ```
 
 - Broker replies: `This card is closed.` · `Reply to a card to answer it.` · `Use the buttons on a permission card.` · `Tick at least one option, or reply with text.`
-- Outcome lines appended to a card when it closes: `Answered: <answer>` · `Approved` · `Denied` · `Answered at the desk` · `No answer after <N> min. Decided without you.` · `Session ended` · `Waiting for you again.`
+- Outcome lines appended to a card when it closes: `Answered: <answer>` (the answer cut to 200 characters plus `…`) · `Approved` · `Denied` · `Answered at the desk` · `No answer after <N> min. Decided without you.` · `No answer after <N> min. Still awaiting review.` (review cards) · `Session ended` · `Waiting for you again.`
 
 ### Card formats
 
@@ -317,54 +356,65 @@ Question · <label>                     Permission · <label>
 <header>: <question>                   <tool_name> wants to run:
                                        <summary>
 1. <option label> - <description>
-2. ...                                 [Approve] [Deny]
+2. <option label> - <description>      [Approve] [Deny]
 
 Tap a button, or reply to this message with your own answer.
 ```
 
-- First line is `Review · <label>` or `Approvals · <label>` for those kinds, and `Unattended · <label>` for a notice card, whose body is `Decided without you (<decision_id>):` plus the question text or permission summary cut to 300 characters, with one button `Wait for me again`.
+- First line is `Review · <label>` for a review card, and `Unattended · <label>` for a notice card, whose body is `Decided without you (<decision_id>):` plus the question text or permission summary cut to 300 characters, with one button `Wait for me again`.
 - A multi-select card's last line is `Tick options and tap Done, or reply to this message with your own answer.` Its buttons read `☐ <label>` or `☑ <label>`, then `Done`.
 - One button per row for options. Button text is the option label cut to 40 characters.
 - The question text is cut to 3000 characters and each description to 200, each cut marked with `…`.
 - Permission summary by tool: `Bash` → `command`; `Edit`, `Write`, `NotebookEdit` → `file_path` (or `notebook_path`); `WebFetch` → `url`; anything else → the `tool_input` JSON. Always cut to 300 characters plus `…`.
+- A cut summary is followed by the line `(first 300 of <n> characters shown)`. An `Edit`, `Write` or `NotebookEdit` card carries the line `(content not shown)`. Approve still approves the whole call (DR-9).
 - A card closes by `editMessageText` with the original text, a blank line, the outcome line, and `reply_markup: {"inline_keyboard": []}`.
 
 ### Broker behaviour
 
 - Start: take `flock(LOCK_EX | LOCK_NB)` on `broker.lock`; if it is held, exit 0 at once. Started by the hook with a double fork and `setsid`, stdio to `broker.log`, so it is not in the session's process tree and `session-airspace hold` (`lib/session-common.sh:46-49`) cannot freeze it.
-- Outbox thread, every 0.5 s: send the cards of each request that has no `sent` file; close the cards of each request that has a `closed` file, then delete that request's four files; treat a request whose `hook_pid` is gone or whose start time differs as closed with reason `session-ended`; delete a `notice` request once tapped or 24 hours old.
-- Inbox thread: `getUpdates` with `timeout=25`, `allowed_updates=["message","callback_query"]`, and the stored offset; store the new offset after each batch. Drop every update whose chat id is not `chat_id`.
-  - Tap on an open card: record it per the card's `mode`, call `answerCallbackQuery`, and when every card of the request has a value write `answers/<id>.json` and close the cards with `Answered: <answer>`, `Approved` or `Denied`.
-  - Tap `b` on a notice card: write `sessions/<session_id>/attended.json`, close the card with `Waiting for you again.`
+- Outbox thread, every 0.5 s:
+  - Send the cards of each request that has no `sent` file.
+  - Close the cards of each request that has a `closed` file, then delete that request's files.
+  - Treat a request whose `hook_pid` is gone or whose start time differs as closed with reason `session-ended`.
+  - A `notice` request stays open until its button is tapped or its mode key is attended again (both close the card with `Waiting for you again.`), or until it is 24 hours old (the keyboard is removed). Then its files are deleted.
+- Inbox thread: `getUpdates` with `timeout=25`, `allowed_updates=["message","callback_query"]`, and the stored offset. After each batch: handle its updates, store the new offset, then rewrite `polled.json`. Drop every update whose chat id is not `chat_id`.
+  - Tap on an open card: record it in `sent/<id>.json` per the card's `mode`, call `answerCallbackQuery`, and when every card of the request has a value write the signed `answers/<id>.json` and close the cards with `Answered: <answer>`, `Approved` or `Denied`.
+  - Tap `b` on a notice card: write `sessions/<mode_key>/attended.json`.
   - Tap on an unknown or closed card: `answerCallbackQuery` with text `This card is closed.`
   - Text message that replies to an open card with `accepts_text`: its text is that card's value. Reply to a permission card: send `Use the buttons on a permission card.` Any other text: send `Reply to a card to answer it.`
   - `Done` with nothing ticked: `answerCallbackQuery` with `Tick at least one option, or reply with text.`
-- Errors: HTTP 429 → wait `parameters.retry_after` seconds and retry; any other failure → retry with delays 1, 2, 4, … up to 30 s while requests are pending.
-- Exit when no request other than `notice` has existed for `CARDS_IDLE_SECONDS`.
+- Errors:
+  - HTTP 429 → wait `parameters.retry_after` seconds and retry.
+  - Any other 4xx → write it to `broker.log` and do not retry that call. A refused `sendMessage` is recorded as `error` in `sent/<id>.json`, so the request is not sent again and runs to its deadline (FR-33).
+  - 5xx or a network failure → retry with delays 1, 2, 4, up to 30 s, while a request or notice is open.
+- Exit when, for `CARDS_IDLE_SECONDS`, there has been no pending request and no open notice.
 
-### The plain-command matcher
+### The own-CLI check
 
-`plain_tokens(command)` returns a token list or `None`:
+`own_cli_call(command) -> bool` in `lib/session_cards.py` is the only thing the hook approves by itself (FR-22):
 
-1. `None` if the command contains a backtick, `$`, a backslash, `\n` or `\r`.
-2. Tokenise with `shlex.shlex(command, posix=True, punctuation_chars=True)` and `whitespace_split = True`. `None` if that raises `ValueError`, or if any token consists only of characters from `();<>|&`.
-3. Otherwise the tokens.
+1. False if the command contains a backtick, `$`, a backslash, `#`, `\n` or `\r`.
+2. Tokenise with `shlex.shlex(command, posix=True, punctuation_chars=True)`, `whitespace_split = True` and `commenters = ""`. False if that raises `ValueError`, or if any token consists only of characters from `();<>|&`.
+3. True only when the first token is the absolute path of `bin/session-cards` and the second is `decided` or `decisions`.
 
-`approved_prefix(session_id, command)` returns the first prefix whose tokens (`plain_tokens(prefix)`) equal the first tokens of `plain_tokens(command)`, else `None`. Prefixes checked: the built-ins `<cli> decided` and `<cli> decisions`, then the session's `approvals.json`.
+Neither subcommand can mark a review or change a mode. The algorithm was run on Python 3.12.3 against AC-5.5's cases (`own_cli_test.py` in the probe folder).
 
 ### Hook registration (outside this repo)
 
-`session-cards setup` prints this snippet with `<cli>` filled in. The user adds it to the tracked `~/.claude/settings.json` through the ClaudeConfig repo's own branch-and-PR flow. Hooks there load in Desktop sessions (§3) and merge with a child's `--settings` file (D-3). Until then, a phase's live check uses `claude --settings <file>` in tmux, and a throwaway folder's `.claude/settings.json` for Desktop.
+`session-cards setup` prints this snippet with `<cli>` filled in. The user adds it to the tracked `~/.claude/settings.json` through the ClaudeConfig repo's own branch-and-PR flow. Hooks there load in Desktop sessions (§3) and merge with a child's `--settings` file (D-3). Until then, a phase's live check uses `claude --settings <file>` in tmux, and a throwaway folder's `.claude/settings.json` for Desktop and for fleet children.
 
 ```json
-{"hooks": {
+{"permissions": {"deny": ["Edit(~/.local/state/session-cards/**)", "Edit(~/.config/session-cards/**)"]},
+ "hooks": {
   "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "<cli> hook", "timeout": 3000}]}],
   "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<cli> hook", "timeout": 10}]}],
   "Stop": [{"hooks": [{"type": "command", "command": "<cli> hook", "timeout": 10}]}],
   "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "<cli> hook", "timeout": 10}]}],
-  "SessionStart": [{"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command", "command": "<cli> hook", "timeout": 10}]}]
+  "SessionStart": [{"matcher": "startup|resume|clear|compact|fork", "hooks": [{"type": "command", "command": "<cli> hook", "timeout": 10}]}]
 }}
 ```
+
+The deny rules stop the file-editing tools from writing the state and config folders (D-9). A `Bash` command can still write there; §8 states that residual.
 
 Human-only steps before Phase 1's live check: create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN=<token>` in `~/.config/secrets/telegram.env` (mode 0600), run `session-cards setup` in a terminal and send the bot `/start` when it asks.
 
@@ -382,11 +432,10 @@ Human-only steps before Phase 1's live check: create a bot with @BotFather, put 
 | File | Create / Modify | Phases | Responsibility |
 |---|---|---|---|
 | `bin/session-cards` | Create | 1 | Bash entry: resolve `LIB`, `exec python3 "$LIB/session_cards.py" "$@"` |
-| `lib/cards_store.py` | Create | 1 | State paths, atomic JSON, config, ids |
-| `lib/cards_broker.py` | Create | 1; modified 2, 3, 5 | The broker and its Telegram client |
-| `lib/session_cards.py` | Create | 1; modified 2-8 | CLI dispatch and every hook handler; builds requests and card texts |
-| `lib/cards_decisions.py` | Create | 5 | Session mode, decision log |
-| `lib/cards_approvals.py` | Create | 5; modified 7 | Plain-command matcher, approved prefixes |
+| `lib/cards_store.py` | Create | 1 | State paths, atomic JSON, config, ids, answer signing |
+| `lib/cards_broker.py` | Create | 1; modified 2, 3, 4, 5 | The broker and its Telegram client |
+| `lib/session_cards.py` | Create | 1; modified 2-8 | CLI dispatch, every hook handler, the own-CLI check; builds requests and card texts |
+| `lib/cards_decisions.py` | Create | 5 | Mode key, mode, decision log |
 | `tests/fake-bin/fake-telegram` | Create | 1; modified 2, 3 | Fake Bot API server with test controls |
 | `tests/cards-smoke.sh` | Create | 1; modified 2-8 | All automated checks for this spec |
 | `skills/session-cards/SKILL.md` | Create | 8 | Teaches Claude setup, status, the review walk |
@@ -406,17 +455,19 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Alternatives considered:
   - `PreToolUse` on `AskUserQuestion` — rejected because the desk gets no dialog until the hook returns (`ask_pretool`: no request reached the host in 8 s), so a user at the desk would wait up to 30 minutes.
   - `Notification` hook plus `tmux send-keys` — rejected because it cannot reach Desktop sessions, and `session-relay` refuses to press keys in a dialog on purpose (`bin/session-relay:41-51`).
+  - The channels permission relay with the official Telegram plugin (D-12) — rejected because a session must be launched with `--channels`, which Desktop's fixed command line does not pass; the relay's documented scope is tool approvals, not `AskUserQuestion`; it has no unattended mode or decision log; and it is a research preview. Not tested here; rejected on the docs alone.
 - Consequences: Depends on engine behaviour that is tested but only partly documented (V-1 is not in the docs). The hook must find out for itself that the desk answered (DR-4).
 
 ### DR-2: An on-demand broker program is the only Telegram client
-- Decision: A detached Python process, started by any waiting hook, does all Telegram traffic and exits after 60 idle seconds. Chosen by the user 2026-12-01 ("a special agent … triggered by the hook", clarified as a small program).
+- Decision: A detached Python process, started by any waiting hook, does all Telegram traffic and exits 60 seconds after the last pending request and the last open notice card are gone. Chosen by the user 2026-12-01 ("a special agent … triggered by the hook", clarified as a small program).
 - Context: Telegram confirms an update for everyone once any `getUpdates` call passes its id (D-6), so two readers on one token would steal each other's taps. `docs/ideas/session-board.md:14` set "No daemon", and line 84 listed a "Slack bridge" under Not Doing.
-- Rationale: One reader is required by the API. Starting it on demand keeps the repo's "nothing to install or keep alive" property.
+- Rationale: One reader is required by the API. Starting it on demand keeps the repo's "nothing to install or keep alive" property. It stays up while a notice card is open so that a `Wait for me again` tap is confirmed on the phone at once.
 - Alternatives considered:
   - A systemd user service — rejected because it is a daemon to install and monitor, against `session-board.md:14`.
   - Each hook long-polls under a shared lock — rejected because the lock holder is a child of one session: `session-airspace hold` would freeze it (`lib/session-common.sh:46-49`) and stall every other session's cards.
   - A model-driven agent session as the relay — rejected by the user: cost and seconds of delay per card, and a model between the user and permission approvals.
-- Consequences: This supersedes the "Slack bridge" Not-Doing line of `session-board.md` for Telegram, by the user's confirmed intent. A broker can be killed with the session that started it (a blast-off child's systemd scope), so hooks must restart it.
+  - Exit 60 seconds after the last request even with notice cards open — rejected because a later `Wait for me again` tap would show a spinner and take effect only when the next request restarted the broker.
+- Consequences: This supersedes the "Slack bridge" Not-Doing line of `session-board.md` for Telegram, by the user's confirmed intent. After an unattended run the broker can stay up for as long as 24 hours, polling Telegram every 25 seconds; `session-cards status` shows it. A broker can be killed with the session that started it (a blast-off child's systemd scope), so hooks must restart it, and an at-once decision first lets a fresh broker read waiting taps (FR-14).
 
 ### DR-3: Hooks and broker share files, one writer per file
 - Decision: All coordination is JSON files in the state directory, each written by exactly one side with temp-file-and-rename.
@@ -428,20 +479,20 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Consequences: Polling at 0.5 s adds up to half a second of delay in each direction.
 
 ### DR-4: The hook learns of a desk answer from the transcript
-- Decision: The waiting hook watches the session transcript for the `tool_result` of its own tool call.
+- Decision: The waiting hook reads the session transcript once, then tails it, for the `tool_result` of its own tool call, matched by parsed-JSON equality of the input (V-16).
 - Context: When the desk wins, the hook is not signalled (V-5), `PermissionRequest` input has no `tool_use_id` (V-12), and a desk deny fires no hook at all (V-10).
 - Rationale: The transcript is the only signal that covers allow and deny (V-11).
 - Alternatives considered:
-  - `PostToolUse` only — rejected because it never fires for a desk deny, so a denied card would stay open until its deadline and then flip the session to unattended.
+  - `PostToolUse` only — rejected because it never fires for a desk deny, so a denied card would stay open until its deadline and then flip the job to unattended.
   - Record `tool_use_id` in a `PreToolUse` hook on every tool — rejected because it adds a process to every tool call in every session to save one transcript scan.
-- Consequences: The transcript's line format is not a documented interface.
+- Consequences: The transcript's line format is not a documented interface. Two identical calls open at once share one outcome.
 
 ### DR-5: An unanswered question is denied with an instruction
 - Decision: At the deadline a question request returns `deny` with M-QUESTION; a permission request returns `deny` with M-PERMISSION.
 - Context: The intent wants best judgment on questions and deny on permissions, each logged.
 - Rationale: Tested: Claude reads the message and chooses (V-9). A deny runs no tool, so no `PostToolUse` fires and nothing can mistake it for a user answer (V-10).
 - Alternatives considered:
-  - `allow` with a made-up answer such as "use your judgment" — rejected because it is indistinguishable from a real answer in `PostToolUse`, which would wrongly mark the session attended and could mark review questions answered.
+  - `allow` with a made-up answer such as "use your judgment" — rejected because it is indistinguishable from a real answer in `PostToolUse`, which would wrongly mark the job attended and could mark review questions answered.
 - Consequences: Recording the choice depends on Claude running the `decided` command.
 
 ### DR-6: Once unattended, later requests are decided at once
@@ -450,38 +501,42 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Rationale: The user's choice; the notice card keeps the user informed and offers a way back.
 - Alternatives considered:
   - Wait the full window every time — rejected by the user for the added hours.
+  - A short grace window, say two minutes, on each later request — rejected because it still adds minutes per question with nobody there, and `Wait for me again` already serves the user who comes back.
 - Consequences: A user who returns but does not tap or prompt gets no chance to answer later questions.
 
 ### DR-7: Review is a tagged question, enforced at Stop, and ends as "not complete" when unanswered
-- Decision: The `Stop` hook blocks once and tells Claude to ask one `Review` question per decision; `PostToolUse` marks the result; with no answer Claude stops with `JOB NOT COMPLETE`. The no-answer behaviour was chosen by the user 2026-12-01.
-- Context: The job is not complete until the user reviews. Hooks cannot wait forever (D-2).
+- Decision: In a session that is not a fleet child, the `Stop` hook blocks and tells Claude to ask one `Review` question per decision; `PostToolUse` marks the result; with no answer Claude stops with the marker line. The hook tracks its own "already asked" marker file and blocks again only after a new decision or a new prompt. The no-answer behaviour was chosen by the user 2026-12-01.
+- Context: The job is not complete until the user reviews. Hooks cannot wait forever (D-2). The user's settings hold other `Stop` hooks, so `stop_hook_active` can be true for a block that was not this hook's.
 - Rationale: Review answers arrive through the same card and desk path as every other question. Marking in `PostToolUse` works for desk and phone answers alike (V-10).
 - Alternatives considered:
   - Keep re-asking until answered — rejected by the user: one model turn per retry with nobody there.
   - A `session-cards reviewed` command Claude runs — rejected because Claude could mark its own decisions reviewed without the user.
-- Consequences: A blast-off child is closed at its first stop, so its review moves to a later session. The files are writable by Claude, so this is a guardrail, not a security boundary.
+  - Block only when `stop_hook_active` is false — rejected because another `Stop` hook blocking first would silence the review.
+- Consequences: The files are writable by Claude, so this is a guardrail, not a security boundary. Fleet children are handled by DR-14.
 
-### DR-8: Front-loaded approvals are a hook-side prefix list
-- Decision: Ticked prefixes are stored per session and matched by the hook with the plain-command matcher. Chosen by the user 2026-12-01.
-- Context: The intent wants risky actions approved in one go at job start.
-- Rationale: The engine-native route did not work in testing (V-14). A hook-side list fails safe: anything that does not match still sends a card.
+### DR-8: Front-loaded approvals are deferred
+- Decision: This spec has no "approve the risky actions in one go". The hook approves nothing by itself except its own two CLI subcommands (FR-22). Decided by the user 2026-12-01 after the review, replacing the earlier hook-side prefix list.
+- Context: The intent doc lists front-loaded approvals as step 3 of "fewer permission prompts". The review showed two problems with the prefix list. The user's settings run in auto mode, where a risky command is either allowed or blocked by the classifier and seldom raises a `PermissionRequest`, so ticked prefixes would rarely be consulted. And the matcher had a bypass (`git push origin#;rm -rf x`).
+- Rationale: A security-sensitive matcher that seldom fires is cost without benefit. What cuts prompts under auto mode should be measured first.
 - Alternatives considered:
-  - `updatedPermissions` session rules returned from the Approvals question — rejected because the one test showed the rule not applied (V-14), and it would only work when the phone answered, never the desk.
-  - Leave approvals out of this spec — rejected by the user.
-- Consequences: The matcher is security-sensitive code in this repo.
+  - The hook-side prefix list as first specified — rejected for the two reasons above.
+  - `updatedPermissions` session rules returned from an Approvals question — rejected because the one test showed the rule not applied (V-14), and it would only work when the phone answered, never the desk.
+  - Echoing a `Bash` request's own `permission_suggestions` back as `updatedPermissions`, and adding rules to the `settings.json` allowlist — neither tested nor ruled out. Both are the starting points for the later spec.
+- Consequences: Departs from the intent doc; G5 is now "ask early" only. A later spec owns approvals.
 
 ### DR-9: Cards show the question text plus a session label
-- Decision: Cards carry what §5 "Card formats" lists. Chosen by the user 2026-12-01.
+- Decision: Cards carry what §5 "Card formats" lists. A permission card keeps its Approve button even when it shows only part of the call, and says what it leaves out. Both chosen by the user 2026-12-01.
 - Context: The intent says only the question text leaves the machine, but cards from several sessions must be told apart and a permission cannot be judged blind.
 - Alternatives considered:
   - Strict (no label, tool name only) — rejected by the user: approving without seeing the command.
-- Consequences: Folder names and up to 300 characters of a command reach Telegram's servers.
+  - Deny only on a card that cannot show the whole call — rejected by the user: the phone should always be able to approve.
+- Consequences: Folder names and up to 300 characters of a command reach Telegram's servers. Approve on a cut card approves text the user has not seen.
 
 ### DR-10: Python standard library, bash smoke tests
 - Decision: `urllib` for HTTP, a bash smoke script with a fake Telegram server for tests.
 - Context: `README.md:125` describes the repo as Bash scripts that need `python3` only for JSON and `/proc` parsing; `tests/smoke.sh` needs only `tmux` and `python3`.
 - Alternatives considered:
-  - `python-telegram-bot` — rejected because it adds a pip dependency and an install step for seven API methods.
+  - `python-telegram-bot` — rejected because it adds a pip dependency and an install step for six API methods.
   - pytest — rejected because the repo has no Python test runner and the hook is driven by stdin and files, which bash exercises directly.
 - Consequences: The broker hand-rolls retry and long polling.
 
@@ -494,43 +549,83 @@ Each file is created in one phase. `lib/session_cards.py`, `lib/cards_broker.py`
 - Consequences: "Adjustable" stops at 45 minutes. Waits between 1905 s and 2700 s rely on the documented `timeout` field, not on a test.
 
 ### DR-12: The real Desktop window is checked in Phase 1, not before
-- Decision: Engine-level evidence is accepted now; AC-1.4 requires the live Desktop check. Chosen by the user 2026-12-01.
+- Decision: Engine-level evidence is accepted now; AC-1.4 requires the live Desktop check, and it is strict: the answer must land and the dialog must close. Chosen by the user 2026-12-01.
 - Alternatives considered:
   - Check in the app before writing the spec — rejected by the user.
-- Consequences: Phase 1 can fail on Desktop UI behaviour the probes could not see.
+- Consequences: Phase 1 can fail on Desktop UI behaviour the probes could not see. If it does, work stops and goes back to the user.
+
+### DR-13: The unattended state is shared by a whole job
+- Decision: The mode is stored under a mode key: the tmux server name for run-job and blast-off children, the session id otherwise. Only a tap, a real answer, or a prompt in a session that is not a fleet child sets it back to attended. Chosen by the user 2026-12-01.
+- Context: A big-next-job chain is many sessions. With a per-session mode each child would wait the full window on its first question. `UserPromptSubmit` also fires for prompts nobody typed (D-8), and `session-relay send` pastes prompts into children (`bin/session-relay:143-153`).
+- Rationale: The job's tmux server name is already how this repo tells runners apart (`lib/session_panes.py:210-215`), and it reaches the hook (V-19).
+- Alternatives considered:
+  - One mode per session — rejected because a chain would wait 30 minutes per child.
+  - One machine-wide "last time the user did anything" — rejected because a user busy in one Desktop session would keep an unrelated overnight job waiting on every question.
+- Consequences: A `session-switcher` child outside a job keeps its own mode. In a Desktop session a scheduled task or a subagent report still counts as a prompt and sets the mode back to attended with nobody there.
+
+### DR-14: A fleet child carries a marker line instead of a review gate
+- Decision: In a fleet child the `Stop` hook never blocks. From its first unattended decision the child is told to end every reply with the marker line, so the reply its parent or runner reads says the job is not complete. Chosen by the user 2026-12-01 ("marker line now").
+- Context: A child's own `Stop` hook writes `done.json` on the very stop a review block would catch (`bin/session-switcher:88`). The parent reads its reply from that file, and blast-off closes the window on it (`README.md:115`). A block would start a review nobody is waiting for, in a window about to close.
+- Rationale: The marker is on the reply before any `Stop` hook runs, so `done.json` and `session-relay last` carry it. The decisions stay in the state directory for a later session to review (R-START).
+- Alternatives considered:
+  - Block the stop in children too — rejected because `done.json` is already written, so the runner reports the job complete while the child is still asking.
+  - Change run-job and blast-off to wait for the review — rejected for this spec: they live in another repo. It is the follow-up.
+- Consequences: Until that follow-up, a runner treats a reply with the marker like any other reply. The marker depends on Claude following an instruction.
+
+### DR-15: Answers are signed with the bot token
+- Decision: The broker signs each `answers/<id>.json` with an HMAC keyed by the bot token, and the hook ignores a file without a valid signature.
+- Context: The hook prints `allow` on the strength of a file in a directory the gated session can write, and request ids are listable.
+- Rationale: The token is a secret both sides already have. Signing costs a dozen lines of standard library.
+- Alternatives considered:
+  - Deny rules for the state directory only — rejected as the sole measure because they cover the file-editing tools and not `Bash` (D-9).
+  - Signing review events as well — rejected because the `PostToolUse` handler writes them, and a session can run that handler itself with a forged event, so a signature there would prove nothing.
+  - A separate random signing key — rejected because it would sit in a file the session can read just as well as the token file.
+- Consequences: The hook now reads the token (GC-4). A session that reads the token file with `Bash` can still forge an answer, and a session can still mark its own review. Both are stated in §8.
+
+### DR-16: A card that was never delivered still ends in unattended mode
+- Decision: When Telegram is unreachable or refuses the card for the whole window, the deadline is handled like any unanswered card: unattended, decision logged. Chosen by the user 2026-12-01.
+- Context: The first draft said both "stay silent" and "deny and go unattended" for this case.
+- Rationale: The user is just as absent whether the card arrived or not, and the desk dialog was open for the whole window.
+- Alternatives considered:
+  - Stay silent at the deadline and leave the desk dialog open — rejected by the user: a job would hang all night on a network fault.
+- Consequences: A Telegram outage turns a job unattended after one window. FR-10's silent exit now covers only a missing setup and the hook's own errors.
 
 ## 7. Implementation Plan
 
 Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures for hook events are JSON files piped to `session-cards hook`; no Claude account is needed except for the criteria marked **live**.
+
+**After Phase 1, stop and show the user the result of AC-1.4 on both hosts. Start Phase 2 only on their go-ahead.**
+
+Live checks run a real `claude` with its default setting sources, so the user's own settings and hooks are loaded. They never pass `--setting-sources`.
 
 ### Phase 1 — Tracer bullet: one question, one tap
 
 - Outcome: In one session, one single-select question appears as a Telegram card, and one button tap answers it in that session.
 - Files:
   - Create: `bin/session-cards` — entry script
-  - Create: `lib/cards_store.py` — state, config, ids
-  - Create: `lib/cards_broker.py` — send one card, read taps, close cards
+  - Create: `lib/cards_store.py` — state, config, ids, signing
+  - Create: `lib/cards_broker.py` — send one card, read taps, sign the answer, close cards, idle exit
   - Create: `lib/session_cards.py` — `hook` (one single-select `AskUserQuestion`), `setup`
   - Create: `tests/fake-bin/fake-telegram` — fake Bot API
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
   - Consumes: none.
   - Produces:
-    - `lib/cards_store.py`: `STATE_DIR: pathlib.Path`; `load_config() -> dict | None` (returns `None` when the file is missing or invalid, `enabled` is false, `chat_id` is missing, or `SESSION_CARDS=off`; clamps `wait_minutes` to 1..45); `wait_seconds(config: dict) -> int`; `read_token(config: dict) -> str | None`; `write_json(path: Path, obj: dict) -> None` (temp file, rename, mode 0600); `read_json(path: Path) -> dict | None`; `new_id(prefix: str) -> str`; `proc_start(pid: int) -> str | None`.
+    - `lib/cards_store.py`: `STATE_DIR: pathlib.Path`; `load_config() -> dict | None` (returns `None` when the file is missing or invalid, `enabled` is false, `chat_id` is missing, the token cannot be read, or `SESSION_CARDS=off`; clamps `wait_minutes` to 1..45); `wait_seconds(config: dict) -> int`; `read_token(config: dict) -> str | None`; `sign(token: str, request_id: str, values: list) -> str`; `write_json(path: Path, obj: dict) -> None` (temp file, rename, mode 0600); `read_json(path: Path) -> dict | None`; `new_id(prefix: str) -> str`; `proc_start(pid: int) -> str | None`.
     - `lib/cards_broker.py`: `main() -> int`; `api(token: str, method: str, params: dict, timeout: float = 35) -> dict` (POSTs JSON to `$CARDS_API_BASE/bot<token>/<method>`, returns `result`, raises `TelegramError` with `error_code: int`, `description: str`, `retry_after: int | None`).
     - `lib/session_cards.py`: `main(argv: list[str]) -> int`; `ensure_broker() -> None`; `handle_permission_request(ev: dict, config: dict) -> dict | None` (the object to print, or `None` for silence).
     - CLI: `session-cards hook` (stdin: hook JSON; dispatches on `hook_event_name`; unknown events exit 0 silently); `session-cards setup [--yes]` (exit 1 with a message naming the token path when the token is missing or `getMe` fails; takes `broker.lock` while it reads updates; asks to confirm the sender's name unless `--yes`).
     - `tests/fake-bin/fake-telegram <port-file>`: serves `/bot<token>/<method>` for `getMe`, `sendMessage`, `getUpdates`, `answerCallbackQuery`, `editMessageText`; test controls `POST /_test/tap {"chat_id", "message_id", "data"}`, `POST /_test/message {"chat_id", "text", "reply_to"}`, `GET /_test/calls` (list of `{"method", "params", "at"}`).
-- Gotchas: A request with more than one question, a multi-select question, or any tool other than `AskUserQuestion` exits 0 silently in this phase. At the deadline this phase writes `closed` reason `timeout` and exits 0 with no output; the broker ends that card with `No answer after <N> min.` until Phase 5 extends the line. The session label is `basename(cwd)` until Phase 8.
+- Gotchas: A request with more than one question, a multi-select question, or any tool other than `AskUserQuestion` exits 0 silently in this phase. At the deadline this phase writes `closed` reason `timeout` and exits 0 with no output; the broker ends that card with `No answer after <N> min.` until Phase 5 extends the line. This phase's broker already exits when idle and retries any Telegram error after a fixed 2 s; Phase 3 replaces the retry with the full error rules. The session label is `basename(cwd)` until Phase 8.
 - Complexity: integration
 - Non-goals: typed replies, multi-select, desk detection, permission cards, unattended mode.
 - Depends on: none. Live check needs the human-only steps in §5.
 - Acceptance criteria:
-  - AC-1.1 (FR-1, FR-2, FR-25, GC-3, NFR-2): Given the fake server and a config pointing at it, when `session-cards hook` receives a `PermissionRequest` event for `AskUserQuestion` with the one question `Which color?` (options Red, Blue) and the fake server injects a tap on `<request_id>:0:1` from the configured chat, then within 3 s the hook's stdout is exactly one JSON object whose `decision.behavior` is `allow`, whose `updatedInput.answers` is `{"Which color?": "Blue"}` and whose `updatedInput.questions` equals the input's; the fake server recorded one `sendMessage`, one `answerCallbackQuery` and one `editMessageText` ending in `Answered: Blue`.
-  - AC-1.2 (FR-9): Given the same pending request, when a tap arrives from a different chat id, then the hook prints nothing for 3 s and no `answers/` file exists; a following tap from the configured chat is accepted.
-  - AC-1.3 (FR-10, GC-3): Given `CARDS_CONFIG` pointing at a missing file, when the same event is piped in, then the hook exits 0 within 1 s with empty stdout and the fake server recorded zero calls.
-  - AC-1.4 (FR-1, FR-2, FR-7) **live**: Given a real bot set up with `session-cards setup`, a tmux session started with `claude --settings <snippet file>`, and a Claude Desktop Code-tab session in a folder whose `.claude/settings.json` holds the snippet, when each is told `Use AskUserQuestion to ask "Which color?" with options Red and Blue, then reply CHOSEN=<label>` and the user taps Blue on the phone without touching the desk, then each session replies `CHOSEN=Blue` and its desk dialog closes with no desk input. Both hosts must pass; the PR records the two transcripts' `tool_result` lines.
-  - AC-1.5 (FR-28, GC-6): Given the fake server holding one private message from chat 4242 and a token file, when `session-cards setup --yes` runs, then the config has `chat_id: 4242`, `enabled: true`, `wait_minutes: 30`, and stdout contains the snippet with the absolute path of `bin/session-cards` and `"timeout": 3000`. Given no token file, it exits 1, names the expected path, and writes no config.
+  - AC-1.1 (FR-1, FR-2, GC-3, NFR-2): Given the fake server and a config pointing at it, when `session-cards hook` receives a `PermissionRequest` event for `AskUserQuestion` with the one question `Which color?` (options Red, Blue) and the fake server injects a tap on `<request_id>:0:1` from the configured chat, then within 3 s the hook's stdout is exactly one JSON object whose `decision.behavior` is `allow`, whose `updatedInput.answers` is `{"Which color?": "Blue"}` and whose `updatedInput.questions` equals the input's; the fake server recorded one `sendMessage`, one `answerCallbackQuery` and one `editMessageText` ending in `Answered: Blue`.
+  - AC-1.2 (FR-9, FR-34): Given the same pending request, when a tap arrives from a different chat id, then the hook prints nothing for 3 s and no `answers/` file exists. When the test then writes `answers/<request_id>.json` itself with `values: ["Red"]` and no `sig`, and again with a wrong `sig`, the hook prints nothing for 3 s each time and `hook-errors.log` gains a line. A following tap on Blue from the configured chat is accepted and the answer is Blue.
+  - AC-1.3 (FR-10, GC-3): Given `CARDS_CONFIG` pointing at a missing file, when the same event is piped in, then the hook exits 0 within 1 s with empty stdout and the fake server recorded zero calls. The same holds for a valid config whose `token_file` does not exist.
+  - AC-1.4 (FR-1, FR-2, FR-7) **live**: Given a real bot set up with `session-cards setup`, a tmux session started with `claude --settings <snippet file>`, and a Claude Desktop Code-tab session in a folder whose `.claude/settings.json` holds the snippet, when each is told `Use AskUserQuestion to ask "Which color?" with options Red and Blue, then reply CHOSEN=<label>`, then the card reaches the phone within 10 s; and when the user taps Blue without touching the desk, each session replies `CHOSEN=Blue` and its desk dialog closes with no desk input. Both hosts must pass both parts; a Desktop dialog that stays open fails the phase. The PR records the two transcripts' `tool_result` lines.
+  - AC-1.5 (FR-28, GC-6): Given the fake server holding one private message from chat 4242 and a token file, when `session-cards setup --yes` runs, then the config has `chat_id: 4242`, `enabled: true`, `wait_minutes: 30`, and stdout contains the snippet with the absolute path of `bin/session-cards`, `"timeout": 3000` and the two `Edit(` deny rules. Given no token file, it exits 1, names the expected path, and writes no config.
   - AC-1.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group: standard-library imports only, no `bypassPermissions` or `dangerously-skip-permissions` string in the new files, `set -euo pipefail` in `bin/session-cards`, state dir 0700 and files 0600, the test token absent from the state dir.
 
 ### Phase 2 — Complete question cards
@@ -538,20 +633,20 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
 - Outcome: Every `AskUserQuestion` shape (one to four questions, multi-select, a typed reply) can be answered from the phone, and closed cards refuse input.
 - Files:
   - Modify: `lib/session_cards.py` — build cards for all question shapes; join multi-select values
-  - Modify: `lib/cards_broker.py` — `multi` mode, text replies, closed-card replies
+  - Modify: `lib/cards_broker.py` — `multi` mode, text replies, closed-card replies, progress kept in `sent/<id>.json`
   - Modify: `tests/fake-bin/fake-telegram` — record `editMessageReplyMarkup`
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
   - Consumes: everything Phase 1 produces, unchanged.
-  - Produces: `build_question_cards(tool_input: dict, label: str, kind: str) -> list[dict]` in `lib/session_cards.py` (card objects as in §5; `kind` sets the first line); the request record's `cards[].mode` values `choice` and `multi`; answer values as str or list of str.
+  - Produces: `build_question_cards(tool_input: dict, label: str, kind: str) -> list[dict]` in `lib/session_cards.py` (card objects as in §5; `kind` sets the first line); the request record's `cards[].mode` values `choice` and `multi`; answer values as str or list of str; `values` and `ticks` in `sent/<id>.json`.
 - Gotchas: A ticked multi-select keyboard is redrawn with `editMessageReplyMarkup`, not a new message. Join order is option order, not tap order.
 - Complexity: integration
-- Non-goals: desk detection, permission cards, review and approvals behaviour (their first lines only).
+- Non-goals: desk detection, permission cards, review behaviour (its first line only).
 - Depends on: Phase 1
 - Acceptance criteria:
-  - AC-2.1 (FR-5): Given a request with two questions, when only the first card is tapped, then the hook prints nothing for 3 s; when the second is tapped, the hook prints `allow` with both questions in `answers`.
+  - AC-2.1 (FR-5): Given a request with two questions, when only the first card is tapped, then the hook prints nothing for 3 s; when the second is tapped, the hook prints `allow` with both questions in `answers`. When the broker is killed between the two taps, the second tap still completes the request with both answers.
   - AC-2.2 (FR-4): Given a multi-select question with options A, B, C, when B, then A, then Done are tapped, then `answers` holds `"A, B"` and the fake server recorded a keyboard edit showing `☑ B` after the first tap. Given Done with nothing ticked, the callback answer text is `Tick at least one option, or reply with text.` and the hook prints nothing.
-  - AC-2.3 (FR-3): Given a pending question card, when a message `Teal, because the logo is teal` replies to it, then `answers` holds exactly that string.
+  - AC-2.3 (FR-3): Given a pending question card, when a message `Teal, because the logo is teal` replies to it, then `answers` holds exactly that string. Given a reply of 1000 characters, the closing edit's `Answered:` line holds its first 200 characters and `…`, and `answers` holds all 1000.
   - AC-2.4 (FR-8): Given an answered request, when its card is tapped again, then the callback answer text is `This card is closed.` and no new `answers/` file appears. Given a text message that replies to nothing, the bot sends `Reply to a card to answer it.` and no request is answered.
   - AC-2.5 (FR-24, GC-5): Given a question of 5000 characters, then the sent text is at most 4096 characters, every `callback_data` is at most 64 bytes, no call to the fake server has `parse_mode`, and neither the event's `transcript_path` nor its full `cwd` appears in any call.
   - AC-2.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
@@ -561,117 +656,117 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
 - Outcome: A card closes itself when the desk answers or the session ends, and the broker handles two sessions, its own death and Telegram errors.
 - Files:
   - Modify: `lib/session_cards.py` — transcript watch, signal and parent watch, broker restart in the wait loop
-  - Modify: `lib/cards_broker.py` — stale requests, backoff, pacing, idle exit
+  - Modify: `lib/cards_broker.py` — stale requests, the error rules of §5, pacing
   - Modify: `tests/fake-bin/fake-telegram` — `POST /_test/fail {"method", "status", "retry_after", "times"}`
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
   - Consumes: Phase 1 and 2 interfaces, unchanged.
-  - Produces: `desk_answered(transcript_path: str, session_id: str, agent_id: str | None, tool_name: str, tool_input: dict) -> bool | None` in `lib/session_cards.py` (`None` while the `tool_use` line has not been found); `closed` reasons `desk` and `session-ended`.
-- Gotchas: An earlier `tool_result` for a different call is in the same transcript (V-11's run showed one), so match on the `tool_use_id`, never on "any tool_result". Never use `pkill -f` in tests; find the broker's pid in `broker.lock`.
+  - Produces: `class DeskWatch` in `lib/session_cards.py` with `__init__(self, transcript_path: str, session_id: str, agent_id: str | None, tool_name: str, tool_input: dict)` and `answered(self) -> bool | None` (reads only the bytes appended since its last call; `None` while no candidate `tool_use` has been found); `closed` reasons `desk` and `session-ended`; `error` in `sent/<id>.json`.
+- Gotchas: An earlier `tool_result` for a different call is in the same transcript (V-11's run showed one), so match on the `tool_use_id`, never on "any tool_result". Compare inputs as parsed JSON, not as text (V-16). Never use `pkill -f` in tests; find the broker's pid in `broker.lock`.
 - Complexity: design-judgment
 - Non-goals: permission cards, unattended mode. At the deadline the hook still exits silently.
 - Depends on: Phase 2
 - Acceptance criteria:
-  - AC-3.1 (FR-7): Given a pending request and a transcript file holding an `assistant` line with a `tool_use` block (id `T`, the event's tool name and input) after an unrelated earlier `tool_result`, when a `user` line with a `tool_result` for `T` is appended, then within 3 s the hook exits 0 with empty stdout, `closed/<id>.json` has reason `desk`, and the fake server recorded an `editMessageText` ending in `Answered at the desk` with an empty keyboard. The same holds for an event with `agent_id` whose lines are in `<session_id>/subagents/agent-<agent_id>.jsonl`.
+  - AC-3.1 (FR-7): Given a pending request and a transcript file holding an `assistant` line with a `tool_use` block (id `T`, the event's tool name, and the event's input with its JSON keys in a different order) after an unrelated earlier `tool_result`, when a `user` line with a `tool_result` for `T` is appended, then within 3 s the hook exits 0 with empty stdout, `closed/<id>.json` has reason `desk`, and the fake server recorded an `editMessageText` ending in `Answered at the desk` with an empty keyboard. The same holds for an event with `agent_id` whose lines are in `<session_id>/subagents/agent-<agent_id>.jsonl`.
   - AC-3.2 (FR-29): Given a pending request, when the hook gets SIGTERM, then `closed` has reason `session-ended` and the card ends in `Session ended`. When instead the hook is killed with SIGKILL, the broker makes the same edit within 5 s.
-  - AC-3.3 (FR-25): Given two hooks started together for two session ids, then `broker.lock` names one live pid, both cards are sent, and each tap reaches its own hook. When that broker is killed while a request waits, a new broker holds the lock within 6 s and a tap is then answered. With `CARDS_IDLE_SECONDS=2`, the broker has exited 4 s after the last request closed.
-  - AC-3.4 (FR-10): Given the fake server failing `sendMessage` with HTTP 500 on every call and `CARDS_WAIT_SECONDS=3`, then the hook exits 0 with empty stdout and never prints a decision. Given one HTTP 429 with `retry_after: 2`, the card is sent exactly once, at least 2 s after the failure.
+  - AC-3.3 (FR-25): Given two hooks started together for two session ids, then `broker.lock` names one live pid, both cards are sent, and each tap reaches its own hook. `python3 lib/session_panes.py tree <a hook's parent pid>` does not list the broker's pid, so a held session cannot freeze it. When that broker is killed while a request waits, a new broker holds the lock within 6 s and a tap is then answered. With `CARDS_IDLE_SECONDS=2`, the broker has exited 4 s after the last request closed.
+  - AC-3.4 (FR-23): Given the fake server failing `sendMessage` with HTTP 500 on every call and `CARDS_WAIT_SECONDS=3`, then the hook ends within 5 s and never prints `allow`. Given one HTTP 429 with `retry_after: 2`, the card is sent exactly once, at least 2 s after the failure. Given HTTP 400 on `sendMessage`, the fake server records exactly one `sendMessage` for that request, `broker.log` names the error, `sent/<id>.json` has `error`, and the hook never prints `allow`.
   - AC-3.5 (NFR-1, NFR-3): Given three requests created at once, then consecutive `sendMessage` timestamps at the fake server are at least 1.0 s apart, and the first is within 3 s of its hook's start.
-  - AC-3.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
+  - AC-3.6 (FR-7) **live**: Given the two sessions of AC-1.4 and the same instruction, when the user picks Red in the desk dialog without touching the phone, then each session replies `CHOSEN=Red` and its card ends in `Answered at the desk` within 5 s. Both hosts must pass.
+  - AC-3.7 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 4 — Permission cards
 
 - Outcome: A permission prompt for any tool arrives as an Approve/Deny card, and a tap decides it.
 - Files:
   - Modify: `lib/session_cards.py` — permission requests, summaries, `ExitPlanMode` skip
+  - Modify: `lib/cards_broker.py` — `Approved` and `Denied` outcome lines, the refusal of a text reply to a permission card
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
   - Consumes: Phase 1-3 interfaces; `cards[].mode == "choice"` with button keys `a` and `d`, values `allow` and `deny`, `accepts_text: false`.
   - Produces: `build_permission_card(tool_name: str, tool_input: dict, label: str) -> dict`; `permission_summary(tool_name: str, tool_input: dict) -> str` (at most 301 characters including `…`).
-- Gotchas: The `allow` output must not carry `updatedInput` or `updatedPermissions`.
+- Gotchas: The `allow` output must not carry `updatedInput` or `updatedPermissions`. With the user's settings loaded, `touch` raises no prompt (V-17), so the live check adds an `ask` rule; `ask` outranks `allow` (D-9) and still prompts in auto mode (V-13).
 - Complexity: mechanical
-- Non-goals: "always allow" buttons, approvals, unattended mode.
+- Non-goals: "always allow" buttons, unattended mode.
 - Depends on: Phase 3
 - Acceptance criteria:
   - AC-4.1 (FR-6): Given a `PermissionRequest` event for `Bash` with command `touch /tmp/x`, then the card text contains `Bash wants to run:` and the command; when Approve is tapped, stdout's `decision` is exactly `{"behavior": "allow"}`.
   - AC-4.2 (FR-6): Given the same event, when Deny is tapped, then `decision` is `{"behavior": "deny", "message": "Denied by the user on their phone."}`.
-  - AC-4.3 (FR-24): Given a `Bash` command of 1000 characters, the card shows its first 300 characters and `…`. Given a `Write` event, the card shows `file_path` and no part of `content`.
+  - AC-4.3 (FR-24): Given a `Bash` command of 1000 characters, the card shows its first 300 characters, `…` and the line `(first 300 of 1000 characters shown)`. Given a `Write` event, the card shows `file_path` and the line `(content not shown)`, and no part of `content`.
   - AC-4.4 (FR-30, FR-6): Given an `ExitPlanMode` event, the hook exits 0 with empty stdout, writes no request, and the fake server records no call. Given a text reply to a permission card, the bot sends `Use the buttons on a permission card.` and the hook prints nothing.
-  - AC-4.5 (FR-6, FR-7) **live**: Given a real tmux session started with `--permission-mode default` and the snippet, when Claude is told to run `touch <file>` and the user taps Deny, then the file does not exist and the desk prompt has closed; repeated with Approve, the file exists.
+  - AC-4.5 (FR-6, FR-7) **live**: Given a real tmux session started with `claude --settings <file>` where the file is the snippet plus `"ask": ["Bash(touch *)"]` under `permissions`, when Claude is told to run `touch <file>` and the user taps Deny, then the file does not exist and the desk prompt has closed; repeated with Approve, the file exists. This is the first run of a permission card beside the user's own `PermissionRequest` hook.
   - AC-4.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 5 — Unattended mode and the decision log
 
-- Outcome: A session nobody answers keeps going safely, and every choice it makes alone is on record.
+- Outcome: A job nobody answers keeps going safely, and every choice it makes alone is on record.
 - Files:
-  - Create: `lib/cards_decisions.py` — session mode and decision log
-  - Create: `lib/cards_approvals.py` — plain-command matcher and the built-in prefixes
-  - Modify: `lib/session_cards.py` — deadline outputs, at-once path, `UserPromptSubmit` and `PostToolUse` handlers (attended only), `decided`, `decisions`, `status`
-  - Modify: `lib/cards_broker.py` — notice cards, `Wait for me again`, timeout outcome line
+  - Create: `lib/cards_decisions.py` — mode key, mode, decision log
+  - Modify: `lib/session_cards.py` — deadline outputs, at-once path, `own_cli_call`, `UserPromptSubmit` and `PostToolUse` handlers (mode only), `decided`, `decisions`, `status`
+  - Modify: `lib/cards_broker.py` — notice cards, `Wait for me again`, `polled.json`, staying up while a notice is open, timeout outcome lines
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
   - Consumes: Phase 1-4 interfaces.
   - Produces:
-    - `lib/cards_decisions.py`: `is_unattended(session_id: str) -> bool`; `set_unattended(session_id: str) -> None`; `set_attended(session_id: str) -> None`; `add_decision(session_id: str, cwd: str, kind: str, prompt: str, options: list[str], choice: str | None) -> str` (returns `d-<8 hex>`; `kind` is `question` or `permission`); `record_choice(decision_id: str, choice: str, why: str) -> bool` (False for an unknown or already reviewed id); `record_review(decision_id: str, verdict: str, note: str) -> bool`; `list_decisions(session_id: str | None = None, cwd: str | None = None) -> list[dict]` (folded: `id, session_id, cwd, at, kind, prompt, options, choice, why, status, note`).
-    - `lib/cards_approvals.py`: `plain_tokens(command: str) -> list[str] | None`; `approved_prefix(session_id: str, command: str) -> str | None` (built-in prefixes only in this phase).
+    - `lib/cards_decisions.py`: `mode_key(session_id: str, env: Mapping[str, str]) -> str`; `is_fleet_child(env: Mapping[str, str]) -> bool`; `is_unattended(key: str) -> bool`; `set_unattended(key: str) -> None`; `set_attended(key: str) -> None`; `add_decision(session_id: str, cwd: str, kind: str, prompt: str, options: list[str], choice: str | None) -> str` (returns `d-<8 hex>`; `kind` is `question` or `permission`); `record_choice(decision_id: str, choice: str, why: str) -> bool` (False for an unknown or already reviewed id); `record_review(decision_id: str, verdict: str, note: str) -> bool` (finds the id in any session's log); `list_decisions(session_id: str | None = None, cwd: str | None = None) -> list[dict]` (folded: `id, session_id, cwd, at, kind, prompt, options, choice, why, status, note`).
+    - `lib/session_cards.py`: `own_cli_call(command: str) -> bool`.
     - CLI: `session-cards decided <decision_id> <choice> <why>` (prints `recorded <id>`; exit 1 with `unknown decision: <id>` or `already reviewed: <id>` on stderr); `session-cards decisions [--session ID | --cwd DIR | --all] [--unreviewed] [--json]` (default session: `$CLAUDE_CODE_SESSION_ID`; exit 1 if neither is given; one line per decision: id, status, kind, prompt cut to 70 characters, choice); `session-cards status`.
-- Gotchas: Appends to `decisions/<session_id>.jsonl` take an exclusive `flock`; two hooks of one session can run at once. The `PostToolUse` handler (matcher `AskUserQuestion`) calls `set_attended` on every answered question; a deny never reaches it (V-10).
+- Gotchas: Appends to `decisions/<session_id>.jsonl` take an exclusive `flock`; two hooks of one session can run at once. The `PostToolUse` handler (matcher `AskUserQuestion`) calls `set_attended` on every answered question; a deny never reaches it (V-10). The broker writes `attended.json` before it rewrites `polled.json`, or step 5's second look at the mode can miss the tap.
 - Complexity: design-judgment
-- Non-goals: the `Stop` gate and review marking; session approvals.
+- Non-goals: the `Stop` gate, review marking and reminders.
 - Depends on: Phase 4
 - Acceptance criteria:
-  - AC-5.1 (FR-11, FR-12, GC-6): Given `CARDS_WAIT_SECONDS=2` and a question request nobody answers, then at the deadline stdout's `decision` is `deny` with a message that contains a `d-` id and `decided <that id>`; `decisions` lists that id with status `open`; `sessions/<sid>/unattended.json` exists; the card ends in `Decided without you.` Given a config with `wait_minutes: 90`, `session-cards status` prints a 45 minute window.
-  - AC-5.2 (FR-13): Given a permission request nobody answers, then `decision` is `deny` with a message containing `denied as the safe default`, and the decision is listed with status `decided` and choice `denied`.
-  - AC-5.3 (FR-14, FR-27): Given an unattended session and a wait window of 60 s, when a new question event arrives, then the hook prints `deny` within 2 s, a notice card with the single button `Wait for me again` is sent, a decision is logged, and `session-cards status` shows that session as `unattended` with its unreviewed count.
-  - AC-5.4 (FR-15): Given that notice card, when its button is tapped, then the next question event prints nothing for 2 s (it waits) and the card ends in `Waiting for you again.` The same return to waiting follows a `UserPromptSubmit` event, and a `PostToolUse` event for an answered `AskUserQuestion`.
-  - AC-5.5 (FR-16, FR-22, FR-23): Given an `open` decision, when `session-cards decided <id> "Red" "matches the logo; safest"` runs, then it is listed as `decided` with that choice and reason. Given an unknown id, it exits 1 with `unknown decision` and the log is unchanged. Given an unattended session, a `Bash` permission event whose command is `<cli> decided <id> "Red" "why"` is allowed within 1 s with no card, and the same command with `&& rm -rf x` appended is not.
-  - AC-5.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
+  - AC-5.1 (FR-11, FR-12, FR-32, GC-6): Given `CARDS_WAIT_SECONDS=2` and a question request nobody answers, then at the deadline stdout's `decision` is `deny` with a message that contains a `d-` id, `decided <that id>` and the marker line; `decisions` lists that id with status `open`; `sessions/<session_id>/unattended.json` exists; the card ends in `Decided without you.` Given a config with `wait_minutes: 90`, `session-cards status` prints a 45 minute window.
+  - AC-5.2 (FR-13, FR-32): Given a permission request nobody answers, then `decision` is `deny` with a message containing `denied as the safe default` and the marker line, and the decision is listed with status `decided` and choice `denied`.
+  - AC-5.3 (FR-14, FR-27): Given an unattended mode key, a running broker and a wait window of 60 s, when a new question event arrives, then the hook prints `deny` within 2 s, a notice card with the single button `Wait for me again` is sent, a decision is logged, and `session-cards status` shows that mode key as `unattended` with its unreviewed count. With the broker stopped, the same `deny` comes within 8 s.
+  - AC-5.4 (FR-14, FR-15, FR-25): Given that notice card and `CARDS_IDLE_SECONDS=2`, the broker is still running 6 s after the last request closed. When the button is tapped, the card ends in `Waiting for you again.`, the next question event prints nothing for 2 s (it waits), and the broker exits once that request is closed and idle. Given a second unattended mode key whose broker is killed before the tap is injected, the next question event prints nothing for 8 s. The same return to waiting follows a `UserPromptSubmit` event with no fleet variable set, and a `PostToolUse` event for an answered `AskUserQuestion`. After a `UserPromptSubmit` event with `SWITCH_ID` set, the next question event is still denied at once.
+  - AC-5.5 (FR-16, FR-22, FR-23): Given an `open` decision, when `session-cards decided <id> "Red" "matches the logo; safest"` runs, then it is listed as `decided` with that choice and reason. Given an unknown id, it exits 1 with `unknown decision` and the log is unchanged. Given an unattended mode key, a `Bash` permission event whose command is `<cli> decided <id> "Red" "why"` is allowed within 1 s with no card. None of these prints `allow`: that command with `&& rm -rf x` appended; with `#;rm -rf x` appended to its last word; `<cli> decisions; ls`; `<cli> decisions|sh`; `<cli> decided <id> $(cat f) x`; ``<cli> decided <id> `id` x``; `<cli> decisions > out`; `FOO=1 <cli> decisions`; `sudo <cli> decisions`; `/tmp/evil/bin/session-cards decisions`; `<cli> setup --yes`; `<cli> hook`; a command with a line break after `decisions`; and a `Write` event whose `file_path` is `<cli> decisions`.
+  - AC-5.6 (FR-33): Given the fake server failing `sendMessage` with HTTP 500 on every call and `CARDS_WAIT_SECONDS=3`, then at the deadline `decision` is `deny` with M-QUESTION, the mode key is unattended and a decision is logged. The same holds for HTTP 400.
+  - AC-5.7 (FR-12, FR-14, FR-15): Given `TMUX=/tmp/tmux-1000/run-job-x,1,0` in the hook's environment, when a question event for session id `A` times out, then `sessions/job-run-job-x/unattended.json` exists and a question event for session id `B` with the same `TMUX` is denied within 2 s. A question event for session id `C` with no `TMUX` waits.
+  - AC-5.8 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 6 — The review gate
 
-- Outcome: A session with unreviewed decisions cannot finish quietly; the user's Accept or Redo is recorded from phone or desk.
+- Outcome: A session the user talks to cannot finish quietly with unreviewed decisions; the user's Accept or Redo is recorded from phone or desk.
 - Files:
   - Modify: `lib/session_cards.py` — `Stop` handler, review kind, review marking in `PostToolUse`, reminders in `UserPromptSubmit` and `SessionStart`
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
-  - Consumes: `list_decisions`, `record_review`, `is_unattended`, `set_attended` from `lib/cards_decisions.py`; `build_question_cards(..., kind="review")`.
-  - Produces: hook outputs for `Stop` (`{"decision": "block", "reason": <R-STOP>}` or nothing), `UserPromptSubmit` (plain text R-PROMPT or nothing), `SessionStart` (plain text R-START or nothing).
-- Gotchas: Block only when `stop_hook_active` is false, or the session can never stop (D-4). A child of `session-switcher` also has its own `Stop` hook writing `done.json` (`bin/session-switcher:88`); both run.
+  - Consumes: `list_decisions`, `record_review`, `is_fleet_child`, `set_attended` from `lib/cards_decisions.py`; `build_question_cards(tool_input, label, kind="review")`.
+  - Produces: hook outputs for `Stop` (`{"decision": "block", "reason": <R-STOP>}` or nothing), `UserPromptSubmit` (plain text R-PROMPT or R-CARRY, or nothing), `SessionStart` (plain text R-CARRY and R-START, or nothing); `sessions/<session_id>/review-asked.json`.
+- Gotchas: Do not key the block on `stop_hook_active` (DR-7). A child of `session-switcher` also has its own `Stop` hook writing `done.json` (`bin/session-switcher:88`); both run, which is why a fleet child is never blocked (DR-14).
 - Complexity: integration
-- Non-goals: re-asking on a timer; reviewing from Telegram without a session.
+- Non-goals: re-asking on a timer; reviewing from Telegram without a session; any change to run-job or blast-off.
 - Depends on: Phase 5
 - Acceptance criteria:
-  - AC-6.1 (FR-17): Given a session with one unreviewed decision, when a `Stop` event with `stop_hook_active: false` arrives, then stdout is `{"decision": "block", "reason": ...}` and the reason contains `header "Review"` and `JOB NOT COMPLETE`. With `stop_hook_active: true`, or with no unreviewed decision, stdout is empty.
-  - AC-6.2 (FR-18): Given an unattended session and `CARDS_WAIT_SECONDS=3`, when an `AskUserQuestion` event with header `Review` and question `[d-<id>] …` arrives, then the hook prints nothing for 2 s, and at the deadline prints `deny` with M-REVIEW; no new decision is logged and the session's mode is unchanged.
-  - AC-6.3 (FR-19): Given a `decided` decision, when a `PostToolUse` event for `AskUserQuestion` carries the answer `Accept` to its review question, then its status is `accepted`; with the answer `Redo, use blue instead` the status is `redo` and `note` holds that text. An answer naming an unknown id, or a question whose header is not `Review`, changes nothing.
-  - AC-6.4 (FR-20): Given two unreviewed decisions in a session, a `UserPromptSubmit` event for it prints text containing `2 unattended decision(s)`. Given unreviewed decisions from another session with the same `cwd`, a `SessionStart` event prints text containing `decisions --cwd`. With none, neither prints a reminder.
-  - AC-6.5 (FR-12, FR-17, FR-19) **live**: Given a real tmux session with `wait_minutes: 1`, when Claude asks a question that nobody answers, then it decides, runs `decided`, and at the end its stop is blocked and a review card arrives; after the user taps Accept, `session-cards decisions` shows `accepted` and the session's last message has no `JOB NOT COMPLETE` line.
+  - AC-6.1 (FR-17): Given a session with one unreviewed decision, when a `Stop` event arrives (with `stop_hook_active` true or false), then stdout is `{"decision": "block", "reason": <text>}`, the reason contains `header "Review"` and the marker line, and `review-asked.json` exists. A second `Stop` event prints nothing. After a new decision is logged, a `Stop` event blocks again. After a `UserPromptSubmit` event with no fleet variable set, a `Stop` event blocks again. With `SWITCH_ID` set, or with no unreviewed decision, a `Stop` event prints nothing.
+  - AC-6.2 (FR-18): Given an unattended mode key and `CARDS_WAIT_SECONDS=3`, when an `AskUserQuestion` event with header `Review` and a question starting `[d-<id>]` arrives, then the hook prints nothing for 2 s, and at the deadline prints `deny` with M-REVIEW; no new decision is logged, the mode is unchanged, and the card ends in `Still awaiting review.`
+  - AC-6.3 (FR-19): Given a `decided` decision, when a `PostToolUse` event for `AskUserQuestion` carries the answer `Accept` to its review question, then its status is `accepted`; with the answer `Redo, use blue instead` the status is `redo` and `note` holds that text. The same marking works when the event's session id differs from the session that logged the decision. An answer naming an unknown id, or a question whose header is not `Review`, changes nothing.
+  - AC-6.4 (FR-20, FR-32): Given two unreviewed decisions in a session, a `UserPromptSubmit` event for it prints text containing `2 unattended decision(s)`, `before other work` and the marker line; with `SWITCH_ID` set it prints text containing `Do not ask the review questions now` and the marker line. Given unreviewed decisions from another session with the same `cwd`, a `SessionStart` event prints text containing `decisions --cwd` and `Do not ask the review questions unless`. With none, neither prints a reminder.
+  - AC-6.5 (FR-12, FR-17, FR-19, FR-32) **live**: Given a real tmux session started with `claude --settings <snippet file>` and `wait_minutes: 1`, when Claude asks a question that nobody answers, then it decides, runs `decided`, and ends its reply with the marker line; its stop is blocked and a review card arrives; after the user taps Accept, `session-cards decisions` shows `accepted` and the session's last message has no `JOB NOT COMPLETE` line.
   - AC-6.6 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
-### Phase 7 — Ask early, and approvals in one go
+### Phase 7 — Ask early
 
-- Outcome: Sessions ask their questions and approvals up front, and an approved plain command runs later without a card.
+- Outcome: Sessions ask the questions that matter before they start work.
 - Files:
-  - Modify: `lib/cards_approvals.py` — session prefixes
-  - Modify: `lib/session_cards.py` — `B-START` in `SessionStart`, approvals recording in `PostToolUse`, approvals kind at the deadline
+  - Modify: `lib/session_cards.py` — `B-START` in `SessionStart`
   - Test: `tests/cards-smoke.sh`
 - Interfaces:
-  - Consumes: `plain_tokens`, `approved_prefix` from Phase 5; `set_unattended`.
-  - Produces: `record_approvals(session_id: str, labels: list[str]) -> None` in `lib/cards_approvals.py` (unions with earlier labels; ignores a label for which `plain_tokens` is `None`); `approved_prefix` now also checks `sessions/<session_id>/approvals.json`.
-- Gotchas: `PostToolUse` gives the multi-select answer as one string joined with `", "` (D-5). Take as ticked each option label of `tool_input` that is an element of the answer split on `", "`; ignore any option label that itself contains a comma. Before merging, check `B-START` against the instruction text already loaded in sessions (`~/.claude/rules`, `AGENTS.md`, other `SessionStart` hooks) for conflicts.
-- Complexity: design-judgment
-- Non-goals: prefixes for tools other than `Bash`; approvals that outlive the session.
+  - Consumes: the `SessionStart` handler from Phase 6.
+  - Produces: the `SessionStart` handler's output now starts with `B-START`, followed by any Phase 6 reminder.
+- Gotchas: `B-START` was written to agree with two rules in the user's `~/.claude/AGENTS.md`: "ask only when a wrong guess is costly" and "present them one at a time". If either rule changes, change `B-START` with it.
+- Complexity: mechanical
+- Non-goals: front-loaded approvals (DR-8).
 - Depends on: Phase 6
 - Acceptance criteria:
   - AC-7.1 (FR-21): Given cards enabled, a `SessionStart` event prints text whose first line is `PHONE CARDS ACTIVE. Your questions and permission prompts reach the user's phone, and the user may be away.` followed by the four numbered lines of `B-START`. Given `enabled: false`, stdout is empty.
-  - AC-7.2 (FR-22): Given a `PostToolUse` event for an `Approvals` question with options `git push`, `npm install`, `None` and the answer `git push, npm install`, when a `Bash` permission event with command `git push origin main` follows in that session, then the hook prints `allow` within 1 s, writes no request, the fake server records no call, and `auto-approved.jsonl` gains a line with the command and prefix.
-  - AC-7.3 (FR-23): Given the same approvals, none of these is auto-approved (each creates a request): `git push origin main && rm -rf x`; `git push; ls`; `git push $(cat f)`; ``git push `id` ``; `git push > out`; `FOO=1 git push`; `git pushx`; `sudo git push`; a command with a line break after `git push`; a `Write` event whose `file_path` is `git push`; and `git push origin main` in a different session.
-  - AC-7.4 (FR-12, FR-22): Given an `Approvals` question nobody answers, then at the deadline `decision` is `deny` with M-APPROVALS, the session is unattended, no decision is logged and no prefix is recorded.
-  - AC-7.5 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
+  - AC-7.2 (FR-21) **live**: Given a real tmux session in an empty throwaway folder, started with `claude --settings <snippet file>`, when it is told `Write a short script here that prints a greeting. I have not said which language.`, then the first `tool_use` line in its transcript is `AskUserQuestion` with one question. Run three times; at least two runs must pass.
+  - AC-7.3 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ### Phase 8 — The tmux fleet and the docs
 
-- Outcome: Cards from background children say which child they are, existing tools point at the card, and the README and skill describe the feature.
+- Outcome: Cards from background children say which child they are, a child's reply shows when its job is not complete, existing tools point at the card, and the README and skill describe the feature.
 - Files:
   - Modify: `lib/session_cards.py` — label from `SWITCH_ID` and `JOB_DIR`
   - Modify: `bin/session-relay:127-131,148-151` — add `or on its Telegram card (session-cards status)` to the dialog refusal
@@ -682,90 +777,100 @@ Phases run in order. Each one ends with `tests/cards-smoke.sh` green. Fixtures f
 - Interfaces:
   - Consumes: `build_question_cards(tool_input, label, kind)` and `build_permission_card(tool_name, tool_input, label)`, which already take `label: str`.
   - Produces: `session_label(cwd: str, env: Mapping[str, str]) -> str` in `lib/session_cards.py`, replacing the `basename(cwd)` label of Phases 1-7 at the one place the handler computes it.
-- Gotchas: `session-relay send` must keep refusing to press Enter in a dialog; only its message changes. A blast-off child is closed by its runner at its first stop (`README.md:115`), so its unreviewed decisions surface through R-START in a later session.
+- Gotchas: `session-relay send` must keep refusing to press Enter in a dialog; only its message changes. A blast-off child is closed by its runner at its first stop (`README.md:115`), so its unreviewed decisions surface through the marker line in its reply and through R-START in a later session.
 - Complexity: mechanical
-- Non-goals: a `session-relay list` state for waiting cards; changing `session-switcher`'s wait; registering the hooks in `~/.claude/settings.json` (a separate ClaudeConfig PR using `setup`'s snippet).
+- Non-goals: a `session-relay list` state for waiting cards; changing `session-switcher`'s wait; registering the hooks in `~/.claude/settings.json` (a separate ClaudeConfig PR using `setup`'s snippet); a live check from a run-job or blast-off child, which needs that registration.
 - Depends on: Phase 7
 - Acceptance criteria:
   - AC-8.1 (FR-26): Given `cwd` `/home/me/project`, the card's first line is `Question · project`; with `SWITCH_ID=switch.Xa91Qd` in the hook's environment it is `Question · project · sw-Xa91Qd`; with only `JOB_DIR=/jobs/api` it is `Question · project · job api`.
-  - AC-8.2 (FR-25): Given a broker started by a hook, `python3 lib/session_panes.py tree <the hook's parent pid>` does not list the broker's pid, so a held session cannot freeze it.
-  - AC-8.3 (FR-31): Given a fake child showing a permission dialog (`tests/smoke.sh:69`'s `ASK-PERMISSION` prompt), `session-relay send` still exits 5, sends nothing, and its message contains `Telegram card`; `tests/smoke.sh` ends with `0 failed`.
-  - AC-8.4 (FR-27, FR-28): The README's toolkit table has a `bin/session-cards` row; its new section names every config key (`enabled`, `chat_id`, `wait_minutes`, `token_file`), every hook event in the snippet, and the three human-only setup steps; its security section says question text and up to 300 characters of a command leave the machine. `skills/session-cards/SKILL.md` has frontmatter `name: session-cards` and a description of at most 200 characters.
+  - AC-8.2 (FR-31): Given a fake child showing a permission dialog (`tests/smoke.sh:69`'s `ASK-PERMISSION` prompt), `session-relay send` still exits 5, sends nothing, and its message contains `Telegram card`; `tests/smoke.sh` ends with `0 failed`.
+  - AC-8.3 (FR-27, FR-28): The README's toolkit table has a `bin/session-cards` row; its new section names every config key (`enabled`, `chat_id`, `wait_minutes`, `token_file`), every hook event in the snippet, and the three human-only setup steps; its security section says question text and up to 300 characters of a command leave the machine, and that the review gate and signed answers are guardrails. `skills/session-cards/SKILL.md` has frontmatter `name: session-cards` and a description of at most 200 characters.
+  - AC-8.4 (FR-17, FR-26, FR-32) **live**: Given a throwaway folder whose `.claude/settings.json` holds the snippet and `wait_minutes: 1`, when `session-switcher` starts a child there with a brief that makes it ask one question and nobody answers, then the card's first line ends in `· sw-<id>`; the child decides and finishes without a review block; and `session-relay last <child>` prints a reply whose last line is the marker line.
   - AC-8.5 (GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4): Given no network and no Claude account, `tests/cards-smoke.sh` ends with `0 failed`, including its `constraints` group (standard-library imports only, no bypass strings, `set -euo pipefail` in `bin/session-cards`, 0700/0600 modes, token absent from state).
 
 ## 8. Risks & Mitigations
 
 | Risk | Likelihood / Impact | Mitigation or contingency |
 |---|---|---|
-| The Desktop window does not close its dialog when the phone wins (DR-12). | Low / Medium | AC-1.4 checks it live. The answer still lands (V-4); a stale dialog would be cosmetic, and a late desk click has no effect once the call has a result. |
+| A session writes the files the hook trusts, or marks its own review. Signed answers stop a plain file write, but a `Bash` command can read the token file and forge a signature, and a session can pipe a forged `PostToolUse` event into `session-cards hook` to mark a decision accepted (DR-15, DR-7). | Low / High | Signed answers (FR-34); deny rules for the state and config folders in the snippet; auto mode's classifier and the user's own guard hook, which blocks `Bash` commands that name `.config/secrets`, stand in front of the token. Stated as guardrails, not boundaries, in the README security section. |
+| Approve on a card that shows 300 characters of a longer command, or a `Write` without its content, approves text the user has not seen (DR-9). | Medium / High | The card says what it leaves out (FR-24); the desk dialog shows everything; Deny is always there. Kept by the user's decision. |
+| The Desktop window does not close its dialog when the phone wins (DR-12). | Low / High | AC-1.4 checks it live and is strict. If it fails, Phase 1 fails and the question goes back to the user; no fallback is specified. |
 | The race and `PermissionRequest` for `AskUserQuestion` are engine behaviour tested on 2.1.330 and 2.1.332 only (DR-1). | Medium / High | Fail open (FR-10): without the hook's answer the desk dialog still works. Re-run the probe scripts after a Claude Code upgrade. |
-| The transcript format changes, so a desk answer is not seen (DR-4). | Medium / Medium | The card then stays open to its deadline and the session flips to unattended; any desk prompt flips it back (FR-15). AC-3.1's fixture uses real transcript lines; the 15 s "not found" line in `hook-errors.log` makes the breakage visible. |
-| The broker dies with the session that started it, e.g. a blast-off child's systemd scope (DR-2). | Medium / Low | Every waiting hook restarts it within 5 s (AC-3.3). The offset file prevents replays. |
+| The transcript format changes, or lags, so a desk answer is not seen (DR-4). V-11 comes from one version and V-15 from a directory listing. | Medium / Medium | The card then stays open to its deadline and the job flips to unattended; any desk prompt flips it back (FR-15). AC-3.1's fixture uses real transcript lines and AC-3.6 checks both hosts live; the 15 s "not found" line in `hook-errors.log` makes the breakage visible. |
+| A fleet child's runner ignores the marker line and reports the job complete (DR-14). | High until the follow-up / Medium | The line is in `done.json` and `session-relay last`; decisions persist and R-START surfaces them in the next session in that folder; `session-cards decisions --all --unreviewed` is the full list. Runner support is the named follow-up. |
+| Claude drops the marker line, which is an instruction and not a mechanism (DR-14). | Medium / Medium | Every decision message and every reminder repeats it (FR-32); `SessionStart` repeats it after a compaction; the decision log, not the line, is the record. |
+| A Telegram outage turns a job unattended after one window (DR-16). | Low / Medium | Questions get Claude's judgment and permissions are denied, both logged and reviewed; the desk dialog was usable throughout. |
+| One timeout makes every later child of that job decide at once (DR-13). | Medium / Medium | That is the user's choice; each decision sends a notice card with `Wait for me again`, and all are reviewed. |
+| In a Desktop session a scheduled task, a subagent report or a cross-session message counts as a prompt and sets the mode back to attended with nobody there (DR-13, D-8). | Medium / Low | The safe direction: the next request waits one window, then the job is unattended again. |
+| run-job and blast-off each run a timeout clock on a child (`README.md:114`; `JOB_CHILD_TIMEOUT`, `bin/session-airspace:19`); a child that waits 30 minutes on a card may hit it and be treated as a crash. | Medium / Medium | At most one full wait per job (DR-13). Set `wait_minutes` below the runner's timeout for such jobs. Teaching the runners about cards belongs to the same follow-up as the marker line. |
+| Auto mode's fallback prompt after three classifier blocks decides itself after two minutes (D-13); whether it raises `PermissionRequest` was never observed. | Low / Low | If it does, the card outlives the prompt by up to the window; the transcript watch closes it once the tool result is written, and a late tap has no effect (V-6). |
+| No live check runs from a run-job or blast-off child; AC-8.4 covers a `session-switcher` child only. | Medium / Medium | The mode key and label for those children are covered with fixtures (AC-5.7, AC-8.1) and V-19. The first real job after the hooks are registered is the check; `session-cards status` shows its cards. |
+| The broker dies with the session that started it, e.g. a blast-off child's systemd scope (DR-2). | Medium / Low | Every waiting hook restarts it within 5 s (AC-3.3), and an at-once decision first lets a fresh broker read waiting taps (AC-5.4). The offset file prevents replays. |
+| The broker stays up for as long as 24 hours after an unattended run (DR-2). | Certain after a timeout / Low | One idle long poll every 25 s. It ends when the notice is tapped, the user prompts, or 24 hours pass. `session-cards status` shows it. |
 | Polling files adds up to 0.5 s each way (DR-3). | Certain / Low | Inside NFR-1 and NFR-2's 3 s. |
 | Claude does not run `decided` (DR-5). | Medium / Low | The decision stays `open`, still counts as unreviewed, and the review shows no recorded choice. |
 | A user back at the desk who neither taps nor prompts misses later questions (DR-6). | Medium / Medium | Every at-once decision sends a notice card with `Wait for me again`; all are reviewed before completion. |
-| Claude edits the state files or marks decisions itself; the review gate is not a security boundary (DR-7). | Low / Medium | Marking happens only in `PostToolUse` on real answers; nothing in the CLI marks a review. Stated in the README security section. |
-| A blast-off child is closed at its first stop, before any review (DR-7). | High for blast-off / Medium | Decisions persist in the state dir; R-START surfaces them at the next session start in that folder. |
-| The plain-command matcher approves something it should not (DR-8). | Low / High | Rejects `$`, backticks, backslashes, line breaks and every unquoted operator; `Bash` only; exact token-prefix match; deny rules and `PreToolUse` guards still run before any permission request. AC-7.3 is the negative table. |
+| The own-CLI check approves something it should not (DR-8). | Low / Medium | It approves two read-or-record subcommands of one absolute path, and rejects `$`, backticks, backslashes, `#`, line breaks and every unquoted operator. AC-5.5 is the negative table; the algorithm was run against it. Deny rules and `PreToolUse` guards still run before any permission request. |
 | Folder names and command text reach Telegram's servers; a command can contain a secret (DR-9). | Medium / Medium | 300-character cap, no file contents, `SESSION_CARDS=off` for sensitive work, README warning. |
-| Hand-rolled HTTP retry and long polling have bugs a library would not (DR-10). | Medium / Low | Seven methods, all covered against the fake server, including 429 and 500 (AC-3.4). |
+| Hand-rolled HTTP retry and long polling have bugs a library would not (DR-10). | Medium / Low | Six methods, all covered against the fake server, including 429, 400 and 500 (AC-3.4). |
 | "Adjustable" stops at 45 minutes, and 1905 s to 2700 s is untested (DR-11). | Low / Low | A hook killed by its timeout fails open to the desk (V-8). |
 | Two `getUpdates` readers on one token, or a webhook set on the bot, break delivery. Concurrent-reader errors are not in the docs and were not tested live (needs the user's token). | Low / High | One broker under `flock`; `setup` takes the same lock; a `getUpdates` error naming a webhook or a conflict is written to `broker.log` and shown by `session-cards status`. |
-| A child that asks early blocks past `session-switcher`'s 180 s wait, or its parent reads a pre-review reply. | Medium / Low | The parent already handles a timeout (exit 2, `bin/session-switcher:142-147`); the skill documents `session-relay read` and `session-cards status`. |
+| A child that asks early blocks past `session-switcher`'s 180 s wait, or its parent reads a reply that carries the marker line. | Medium / Low | The parent already handles a timeout (exit 2, `bin/session-switcher:142-147`); the skill documents `session-relay read`, `session-cards status` and what the marker line means. |
 | A held session's hook is frozen past its deadline. | Low / Low | On release it applies whatever is there: an answer if one arrived, else the deadline path. |
-| `B-START` conflicts with other injected instructions. | Low / Medium | Phase 7's gotcha requires the conflict check; AC-7.1 pins the text. |
+| `B-START` drifts from the user's other standing instructions. | Low / Medium | It was written to agree with the two `AGENTS.md` rules it touches (Phase 7's gotcha); AC-7.1 pins the text and AC-7.2 checks the behaviour. |
 
 ## 9. Testing & Validation
 
 - **Automated.** `tests/cards-smoke.sh` starts `tests/fake-bin/fake-telegram` on a free local port, points `CARDS_API_BASE`, `CARDS_CONFIG` and `CARDS_STATE_DIR` at a temp dir, and drives `session-cards hook` with event JSON on stdin. It needs `python3` only. Run: `tests/cards-smoke.sh`, then `tests/smoke.sh` (unchanged tools must stay green).
-- **Live.** AC-1.4, AC-4.5 and AC-6.5 need the real bot, a phone, and real sessions. They are run by a person and recorded in the PR.
-- **Re-probe.** After a Claude Code upgrade, re-run `docs/ideas/phone-decision-cards-probe/driver.py` for `perm_hook_wins`, `ask_hook_wins`, `ask_desk_wins` and `perm_late_hook_allow`.
+- **Live.** AC-1.4, AC-3.6, AC-4.5, AC-6.5, AC-7.2 and AC-8.4 need the real bot, a phone, and real sessions with the user's own settings loaded. They are run by a person and recorded in the PR.
+- **Re-probe.** After a Claude Code upgrade, re-run `docs/ideas/phone-decision-cards-probe/driver.py` for `perm_hook_wins`, `ask_hook_wins`, `ask_desk_wins`, `ask_multi` and `perm_late_hook_allow`, and `tmux_env_probe.sh`.
 
-Derived criteria check: empty input (AC-1.3 no config; AC-2.2 Done with nothing ticked), maximum size (AC-2.5, AC-4.3), concurrency (AC-3.3), dependency failure (AC-3.4), permission denied (AC-4.2, AC-5.2), negative path per phase (AC-1.2, AC-1.3, AC-2.4, AC-3.4, AC-4.4, AC-5.5, AC-6.1, AC-7.3, AC-8.3), liveness (`session-cards status` and `broker.log`, AC-5.1).
+Derived criteria check: empty input (AC-1.3 no config; AC-2.2 Done with nothing ticked), maximum size (AC-2.3, AC-2.5, AC-4.3), concurrency (AC-3.3), dependency failure (AC-3.4, AC-5.6), permission denied (AC-4.2, AC-5.2), tampering (AC-1.2, AC-5.5), negative path per phase (AC-1.2, AC-1.3, AC-2.4, AC-3.4, AC-4.4, AC-5.5, AC-6.1, AC-7.1, AC-8.2), liveness (`session-cards status` and `broker.log`, AC-5.3).
 
 ### Traceability
 
 | FR | Criterion | Check | Test |
 |---|---|---|---|
-| FR-1, FR-2, FR-25, GC-3, NFR-2 | AC-1.1 | Within 3 s, one tap on Blue yields `allow` with `answers {"Which color?": "Blue"}`; one send, one callback answer, one closing edit | `tests/cards-smoke.sh` |
-| FR-9 | AC-1.2 | A tap from another chat is ignored; the right chat is then accepted | `tests/cards-smoke.sh` |
-| FR-10, GC-3 | AC-1.3 | No config: exit 0, empty stdout, zero Telegram calls | `tests/cards-smoke.sh` |
-| FR-1, FR-2, FR-7 | AC-1.4 | Live: tmux and Desktop both reply `CHOSEN=Blue` after a phone tap; desk dialog closes | manual |
-| FR-28, GC-6 | AC-1.5 | `setup --yes` writes the config and prints the snippet with `"timeout": 3000`; no token file exits 1 | `tests/cards-smoke.sh` |
-| GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4 | AC-1.6, AC-2.6, AC-3.6, AC-4.6, AC-5.6, AC-6.6, AC-7.5, AC-8.5 | With no network or account, smoke ends `0 failed` with the `constraints` group: stdlib imports, no bypass strings, `set -euo pipefail`, 0700/0600, token absent | `tests/cards-smoke.sh` |
-| FR-5 | AC-2.1 | Two questions: no output until both cards are answered | `tests/cards-smoke.sh` |
+| FR-1, FR-2, GC-3, NFR-2 | AC-1.1 | Within 3 s, one tap on Blue yields `allow` with `answers {"Which color?": "Blue"}`; one send, one callback answer, one closing edit | `tests/cards-smoke.sh` |
+| FR-9, FR-34 | AC-1.2 | A tap from another chat and an unsigned or wrongly signed answer file are ignored; the real tap is then accepted | `tests/cards-smoke.sh` |
+| FR-10, GC-3 | AC-1.3 | No config or no token: exit 0, empty stdout, zero Telegram calls | `tests/cards-smoke.sh` |
+| FR-1, FR-2, FR-7 | AC-1.4 | Live: card within 10 s; tmux and Desktop both reply `CHOSEN=Blue` after a phone tap; desk dialog closes | manual |
+| FR-28, GC-6 | AC-1.5 | `setup --yes` writes the config and prints the snippet with `"timeout": 3000` and the deny rules; no token file exits 1 | `tests/cards-smoke.sh` |
+| GC-1, GC-2, GC-4, GC-7, GC-8, NFR-4 | AC-1.6, AC-2.6, AC-3.7, AC-4.6, AC-5.8, AC-6.6, AC-7.3, AC-8.5 | With no network or account, smoke ends `0 failed` with the `constraints` group: stdlib imports, no bypass strings, `set -euo pipefail`, 0700/0600, token absent | `tests/cards-smoke.sh` |
+| FR-5 | AC-2.1 | Two questions: no output until both cards are answered, even across a broker restart | `tests/cards-smoke.sh` |
 | FR-4 | AC-2.2 | Taps B, A, Done give `"A, B"`; empty Done is refused | `tests/cards-smoke.sh` |
-| FR-3 | AC-2.3 | A reply's text becomes the answer, word for word | `tests/cards-smoke.sh` |
+| FR-3 | AC-2.3 | A reply's text becomes the answer, word for word; the outcome line is cut to 200 characters | `tests/cards-smoke.sh` |
 | FR-8 | AC-2.4 | A tap on a closed card gets `This card is closed.`; stray text gets `Reply to a card to answer it.` | `tests/cards-smoke.sh` |
 | FR-24, GC-5 | AC-2.5 | 5000-character question: text ≤ 4096, callback data ≤ 64 bytes, no `parse_mode`, no paths | `tests/cards-smoke.sh` |
 | FR-7 | AC-3.1 | A `tool_result` for the call's id closes the card as `Answered at the desk`; hook silent | `tests/cards-smoke.sh` |
 | FR-29 | AC-3.2 | SIGTERM and SIGKILL of the hook both end the card with `Session ended` | `tests/cards-smoke.sh` |
-| FR-25 | AC-3.3 | One broker for two sessions; restart within 6 s; idle exit | `tests/cards-smoke.sh` |
-| FR-10 | AC-3.4 | HTTP 500: hook silent at the deadline; HTTP 429: one send after `retry_after` | `tests/cards-smoke.sh` |
+| FR-25 | AC-3.3 | One broker for two sessions, outside their process trees; restart within 6 s; idle exit | `tests/cards-smoke.sh` |
+| FR-23 | AC-3.4 | HTTP 500 and 400: the hook never prints `allow`, and a 400 is not retried; HTTP 429: one send after `retry_after` | `tests/cards-smoke.sh` |
 | NFR-1, NFR-3 | AC-3.5 | Sends at least 1.0 s apart; first within 3 s | `tests/cards-smoke.sh` |
+| FR-7 | AC-3.6 | Live: a desk answer wins on both hosts and the card closes as `Answered at the desk` | manual |
 | FR-6 | AC-4.1 | Bash card shows the command; Approve gives `{"behavior": "allow"}` | `tests/cards-smoke.sh` |
 | FR-6 | AC-4.2 | Deny gives `deny` with `Denied by the user on their phone.` | `tests/cards-smoke.sh` |
-| FR-24 | AC-4.3 | Command cut to 300 characters; `Write` shows the path, never content | `tests/cards-smoke.sh` |
+| FR-24 | AC-4.3 | Command cut to 300 characters with the "shown" line; `Write` shows the path and `(content not shown)`, never content | `tests/cards-smoke.sh` |
 | FR-30, FR-6 | AC-4.4 | `ExitPlanMode`: no card; text reply to a permission card is refused | `tests/cards-smoke.sh` |
-| FR-6, FR-7 | AC-4.5 | Live: Deny leaves no file and closes the desk prompt; Approve creates the file | manual |
-| FR-11, FR-12, GC-6 | AC-5.1 | Unanswered question: `deny` naming `decided <id>`, decision `open`, session unattended; window clamped to 45 | `tests/cards-smoke.sh` |
-| FR-13 | AC-5.2 | Unanswered permission: `deny`, decision `decided` with choice `denied` | `tests/cards-smoke.sh` |
-| FR-14, FR-27 | AC-5.3 | Unattended session: `deny` within 2 s, notice card, decision logged, `status` shows it unattended | `tests/cards-smoke.sh` |
-| FR-15 | AC-5.4 | `Wait for me again`, a desk prompt, or an answered question returns the session to waiting | `tests/cards-smoke.sh` |
-| FR-16, FR-22, FR-23 | AC-5.5 | `decided` records choice and reason; unknown id exits 1; the built-in prefix is allowed, with `&&` it is not | `tests/cards-smoke.sh` |
-| FR-17 | AC-6.1 | `Stop` blocks once with R-STOP; never when `stop_hook_active` or nothing is unreviewed | `tests/cards-smoke.sh` |
+| FR-6, FR-7 | AC-4.5 | Live, user settings loaded, `ask` rule for `touch`: Deny leaves no file and closes the desk prompt; Approve creates the file | manual |
+| FR-11, FR-12, FR-32, GC-6 | AC-5.1 | Unanswered question: `deny` naming `decided <id>` and the marker line, decision `open`, mode unattended; window clamped to 45 | `tests/cards-smoke.sh` |
+| FR-13, FR-32 | AC-5.2 | Unanswered permission: `deny` with the marker line, decision `decided` with choice `denied` | `tests/cards-smoke.sh` |
+| FR-14, FR-27 | AC-5.3 | Unattended: `deny` within 2 s (8 s with the broker stopped), notice card, decision logged, `status` shows it | `tests/cards-smoke.sh` |
+| FR-14, FR-15, FR-25 | AC-5.4 | The broker stays up for a notice; `Wait for me again` (also read by a fresh broker), a desk prompt or an answered question returns to waiting; a fleet child's prompt does not | `tests/cards-smoke.sh` |
+| FR-16, FR-22, FR-23 | AC-5.5 | `decided` records choice and reason; unknown id exits 1; the own-CLI call is allowed; fourteen operator, `#`, path and tool cases are not | `tests/cards-smoke.sh` |
+| FR-33 | AC-5.6 | Card never delivered (500 or 400): the deadline still gives `deny`, unattended, decision logged | `tests/cards-smoke.sh` |
+| FR-12, FR-14, FR-15 | AC-5.7 | Two sessions on one `run-job-*` server share the unattended state; a session outside it does not | `tests/cards-smoke.sh` |
+| FR-17 | AC-6.1 | `Stop` blocks once with R-STOP; again only after a new decision or prompt; never in a fleet child or when nothing is unreviewed | `tests/cards-smoke.sh` |
 | FR-18 | AC-6.2 | A review question waits even when unattended; the deadline gives M-REVIEW | `tests/cards-smoke.sh` |
-| FR-19 | AC-6.3 | `Accept` marks `accepted`; other text marks `redo` with a note; unknown ids change nothing | `tests/cards-smoke.sh` |
-| FR-20 | AC-6.4 | Reminders on prompt (same session) and session start (same folder); none when clean | `tests/cards-smoke.sh` |
-| FR-12, FR-17, FR-19 | AC-6.5 | Live: unanswered question, own decision, blocked stop, review card, Accept recorded | manual |
+| FR-19 | AC-6.3 | `Accept` marks `accepted`; other text marks `redo` with a note, across sessions; unknown ids change nothing | `tests/cards-smoke.sh` |
+| FR-20, FR-32 | AC-6.4 | Reminders: review-first on a prompt, carry-on in a fleet child, inform-only at session start; none when clean | `tests/cards-smoke.sh` |
+| FR-12, FR-17, FR-19, FR-32 | AC-6.5 | Live: unanswered question, own decision, marker line, blocked stop, review card, Accept recorded | manual |
 | FR-21 | AC-7.1 | `SessionStart` prints `B-START` when enabled, nothing when disabled | `tests/cards-smoke.sh` |
-| FR-22 | AC-7.2 | A ticked prefix auto-approves `git push origin main` with no card, and logs it | `tests/cards-smoke.sh` |
-| FR-23 | AC-7.3 | Eleven operator, substitution, prefix and tool cases are not auto-approved | `tests/cards-smoke.sh` |
-| FR-12, FR-22 | AC-7.4 | Unanswered Approvals: M-APPROVALS, unattended, nothing recorded | `tests/cards-smoke.sh` |
+| FR-21 | AC-7.2 | Live: the first tool call of a job with an open choice is one `AskUserQuestion`, in two of three runs | manual |
 | FR-26 | AC-8.1 | Labels: folder; folder plus `sw-<id>`; folder plus `job <name>` | `tests/cards-smoke.sh` |
-| FR-25 | AC-8.2 | The broker's pid is outside the session's process tree | `tests/cards-smoke.sh` |
-| FR-31 | AC-8.3 | `session-relay send` still exits 5 on a dialog and now mentions the card; old smoke green | `tests/smoke.sh` |
-| FR-27, FR-28 | AC-8.4 | README and skill document the tool, config keys, hook events and setup steps | `grep` on `README.md`, `skills/session-cards/SKILL.md` |
+| FR-31 | AC-8.2 | `session-relay send` still exits 5 on a dialog and now mentions the card; old smoke green | `tests/smoke.sh` |
+| FR-27, FR-28 | AC-8.3 | README and skill document the tool, config keys, hook events, setup steps and the guardrail note | `grep` on `README.md`, `skills/session-cards/SKILL.md` |
+| FR-17, FR-26, FR-32 | AC-8.4 | Live: a `session-switcher` child's card is labelled, its stop is not blocked, and `session-relay last` ends with the marker line | manual |
 
 ## 10. Open Questions
 
