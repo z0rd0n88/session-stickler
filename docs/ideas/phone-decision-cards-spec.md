@@ -1,6 +1,6 @@
 # Spec — Phone Decision Cards
 
-Status: **revised after an adversarial review on 2026-12-01; a second review the same day found 27 more issues (5 HIGH) that are not yet applied: [`phone-decision-cards-spec-review-2.md`](phone-decision-cards-spec-review-2.md). Not ready to build.** Blueprint approved by the user on 2026-12-01. The review's 31 findings and what changed for each: [`phone-decision-cards-spec-review.md`](phone-decision-cards-spec-review.md). Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md); one part of it, front-loaded approvals, is deferred by the user's decision (DR-8). Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
+Status: **revised after two adversarial reviews; the second revision (2026-12-02) has not been re-reviewed.** Blueprint approved by the user on 2026-12-01. What each review found and what changed: [first review](phone-decision-cards-spec-review.md) (31 findings), [second review](phone-decision-cards-spec-review-2.md) (27 findings). Settled intent: [`phone-decision-cards.md`](phone-decision-cards.md); the places where the spec departs from it are listed under Non-goals in §2. Probe scripts and how to re-run them: [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md).
 
 ## 1. Executive Summary
 
@@ -18,14 +18,16 @@ It is one new tool in this repo, `session-cards`, in Python standard library onl
 - G2: the desk dialog keeps working; first answer wins, phone or desk.
 - G3: an unanswered job keeps going safely and leaves a reviewable record.
 - G4: a job is reported complete only after the user has reviewed every unattended decision. In a session the user talks to, the stop is blocked for the review. A background child cannot be held that way, so its reply carries a `JOB NOT COMPLETE` line instead (DR-14).
-- G5: questions reach the user early: a session asks what it can foresee before it starts work.
+- G5: questions reach the user early: before it starts work a session traces the job end to end to find every question it can, and asks them.
+- G6: the user's real sessions send cards: the hooks are registered in the user's own settings and checked there (Phase 9).
 
 **Non-goals**
 
 - Group chats, voice, an "I'm away" summary, stuck-session watching, finished or failed pings (intent doc, line 17).
-- Front-loaded approvals ("approve the risky actions in one go", intent doc, line 23). Deferred by the user on 2026-12-01 after the review; this is the one place the spec departs from the intent doc (DR-8).
-- Teaching run-job and blast-off to act on the `JOB NOT COMPLETE` line. That is a follow-up in big-next-job's repo (DR-14).
-- `ExitPlanMode` plan approvals and MCP elicitation dialogs: no card; they stay desk-only.
+- Front-loaded approvals ("approve the risky actions in one go", intent doc, line 23). Deferred by the user on 2026-12-01 after the first review (DR-8).
+- Teaching run-job and blast-off to act on the `JOB NOT COMPLETE` line, and rewriting their brief templates' "do not ask the owner" lines. Both are follow-ups in those repos (DR-14, DR-19).
+- `ExitPlanMode` plan approvals and MCP elicitation dialogs: no card and no unattended fallback; they stay desk-only (DR-20).
+- Where the spec departs from the intent doc, each with its record: no front-loaded approvals (DR-8); folder names and part of a command leave the machine, not only question text (DR-9); "adjustable" stops at 45 minutes (DR-11); a background child is not held for its review (DR-14); questions go out one per call, not all in one batch (DR-18).
 - Prompts that auto mode's classifier blocks without asking, and a sandboxed command's network prompt: neither raises `PermissionRequest` (V-13, D-10), so no card.
 - A `session-relay list` state for "waiting on a card", and any change to `session-switcher`'s wait loop.
 - Running the `fewer-permission-prompts` skill and turning on auto mode. Both are one-off user actions (intent doc, lines 21-22); `permissions.defaultMode` is already `auto` in the user's `~/.claude/settings.json`.
@@ -33,15 +35,15 @@ It is one new tool in this repo, `session-cards`, in Python standard library onl
 
 **Success metrics**
 
-- Every acceptance criterion in §7 passes, including the six live checks (AC-1.4, AC-3.6, AC-4.5, AC-6.5, AC-7.2, AC-8.4).
+- Every acceptance criterion in §7 passes, including the nine live checks (AC-1.4, AC-3.6, AC-4.5, AC-6.5, AC-7.2, AC-8.4, AC-9.1, AC-9.2, AC-9.3).
 - `tests/cards-smoke.sh` and the existing `tests/smoke.sh` both end with `0 failed`.
 
 ## 3. Users & Context
 
 One user, one WSL2 machine, many sessions. Two hosts run the same engine:
 
-- **Desktop.** The app starts `~/.claude/remote/ccd-cli/<version>` with `--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio --setting-sources=user,project,local` and its own `--settings <json>` (read from this session's `/proc/<pid>/cmdline`, 2026-12-01). User-level hooks run there: this spec's own research session had its `Read` and `Bash` calls blocked by hooks from `~/.claude/settings.json`.
-- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`), each job on its own tmux server named `run-job-<name>-<hash>` or `blast-off-<name>` (read in the launchers on 2026-12-01: `scripts/run-job:64` of big-next-job in my-skills `48f0d00e3b78`, and `bin/blast-off:26`; `lib/session_panes.py:210-215` tells them apart the same way). Both launchers set `JOB_DIR` on each child's window (`scripts/run-job:161`, `lib/session_panes.py:273`). A blast-off child is closed by its runner when its turn ends (`README.md:115`). A child's own `Stop` hook pipes the Stop event into `done.json` (`bin/session-switcher:88`); that file is what the parent, the runner and `session-relay last` read.
+- **Desktop.** The app starts `~/.claude/remote/ccd-cli/<version>` with `--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio --setting-sources=user,project,local`, a `--permission-mode` flag and its own `--settings <json>` (read from running sessions' `/proc/<pid>/cmdline`). The mode flag is set per session and outranks `defaultMode`: of 13 Desktop sessions running on 2026-12-02, 10 had `--permission-mode=auto` and 3 had `--permission-mode=acceptEdits`. User-level hooks run there: this spec's own research session had its `Read` and `Bash` calls blocked by hooks from `~/.claude/settings.json`.
+- **tmux children.** `session-switcher` starts `claude --settings <dir>/settings.json '<brief>'` in a tmux window with `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` in its environment (`bin/session-switcher:100-102`). big-next-job's run-job and blast-off start children the same way (`lib/session_panes.py:4-9`), each job on its own tmux server named `run-job-<name>-<hash>` or `blast-off-<name>` (read in the launchers: `scripts/run-job:64` of big-next-job in my-skills `48f0d00e3b78`; `bin/blast-off:78` and `lib/child.sh:23` of blast-off; `lib/session_panes.py:210-215` tells them apart the same way). The name is the same on every run of a job, but the server is not: run-job kills any server an earlier run left before it starts one (`scripts/run-job:132-144`), and blast-off stops its server with the job (`lib/child.sh:30-33`). Both launchers set `JOB_DIR` and `JOB_CHILD` on each child's window (`scripts/run-job:161`, blast-off `lib/child.sh:50`); `JOB_CHILD` is 1 for a job's first child. Neither passes a `--permission-mode` flag. A blast-off child is closed by its runner when its turn ends (`README.md:115`). Both brief templates tell a child not to ask the owner (big-next-job `templates/brief.md:4`: "Do not ask the owner for feedback after you start"; blast-off `templates/brief.md:194`: "**Never** ask the owner a question in chat"). A child's own `Stop` hook pipes the Stop event into `done.json` (`bin/session-switcher:88`); that file is what the parent, the runner and `session-relay last` read.
 
 The user's `~/.claude/settings.json` already registers a `PermissionRequest` hook with matcher `*` (an Orca agent hook, timeout 10) and has `defaultMode: auto`. Several hooks on one event run side by side.
 
@@ -57,9 +59,9 @@ The user's `~/.claude/settings.json` already registers a `PermissionRequest` hoo
 | broker | The on-demand program that sends, reads and edits Telegram messages. |
 | wait window | How long a request waits for an answer. Default 30 minutes. |
 | fleet child | A session started by `session-switcher`, run-job or blast-off: `SWITCH_ID` or `JOB_DIR` is set, or its tmux server is named `run-job-*` or `blast-off-*`. |
-| mode key | What the attended/unattended state is stored under: the tmux server name for a run-job or blast-off child, so the whole job shares it; the session id for every other session. |
+| mode key | What the attended/unattended state is stored under: the tmux server's name and pid for a run-job or blast-off child, so one run of a job shares it and the next run starts fresh; the session id for every other session. |
 | attended / unattended | The two states of a mode key. It starts attended. |
-| decision | One logged choice made while unattended. |
+| decision | One logged choice made while unattended. It is `pending` until the transcript shows the hook's deny really was the outcome of the call. |
 | marker line | The exact line `JOB NOT COMPLETE: unattended decisions await review.` |
 
 ### Functional
@@ -78,13 +80,13 @@ Permission cards
 
 Desk and safety
 
-- FR-7: The desk dialog MUST stay usable while a card waits. When the desk answers first, the card MUST be closed and marked `Answered at the desk`.
+- FR-7: The desk dialog MUST stay usable while a card waits. When the desk answers first, the card MUST be closed and marked `Answered at the desk` once the transcript shows the result of the call. For a call the desk approved, that is when the call finishes (V-20).
 - FR-8: A tap or reply on a closed card MUST NOT change any decision; the user sees `This card is closed.`
-- FR-9: The broker MUST act only on updates whose chat id equals the configured `chat_id`.
+- FR-9: The broker MUST act only on updates whose sender id and chat id both equal the configured `chat_id`.
 - FR-10: When cards are not set up or the hook itself fails (no config, `enabled` false, no `chat_id`, no readable token, an exception in the hook) the hook MUST exit 0 with empty stdout, so the desk dialog behaves as if the hook did not exist. It MUST NOT approve anything on failure.
-- FR-24: A card MUST contain only: the session label, the question header, text, option labels and descriptions; or for a permission card the tool name and a summary of at most 300 characters. It MUST NOT contain transcript text, file contents, the full working-directory path or environment values. When the summary is cut, or the call has content the card does not show, the card MUST say so.
+- FR-24: A card MUST contain only: the session label, the question header, text, option labels and descriptions; or for a permission card the tool name and a summary of at most 300 characters. It MUST NOT contain transcript text, file contents, the full working-directory path or environment values. When the summary is cut, or the call has content the card does not show, the card MUST say so. A card's text MUST leave room for its closing line, so that closing a card never fails on length.
 - FR-25: Only the broker MUST talk to Telegram at run time. At most one broker runs. Any waiting hook MUST start one when none runs. The broker MUST exit 60 seconds after the last pending request and the last open notice card are gone.
-- FR-29: When a session ends or its hook dies while a card waits, the card MUST be closed and marked `Session ended`.
+- FR-29: When a session's engine process ends or its hook dies while a card waits, the card MUST be closed and marked `Session ended`, and no decision is logged.
 - FR-30: The hook MUST send no card for `ExitPlanMode`.
 - FR-34: The hook MUST act on an answer file only when it carries a valid signature made with the bot token (§5, "Signed answers"). It MUST ignore and log any other answer file.
 
@@ -94,10 +96,12 @@ Unattended mode
 - FR-12: When a question request gets no answer in the wait window, its mode key MUST become unattended, the hook MUST tell Claude to decide for itself and record the choice, and a decision MUST be logged.
 - FR-13: When a permission request gets no answer in the wait window, its mode key MUST become unattended, the permission MUST be denied, and a decision MUST be logged.
 - FR-33: FR-12 and FR-13 MUST apply the same way when the card was never delivered because Telegram was unreachable or refused the message for the whole window.
-- FR-14: While a mode key is unattended, each new question or permission request under it MUST be decided at once (FR-12 and FR-13 behaviour without waiting), logged, and announced by a notice card. Before it decides at once, the hook MUST give a broker that was not running up to 5 seconds to read waiting Telegram updates, so an earlier `Wait for me again` tap counts.
-- FR-15: A mode key MUST return to attended when the user taps `Wait for me again` on one of its notice cards, answers a question from one of its sessions (phone or desk), or submits a prompt in a session that is not a fleet child. A prompt in a fleet child MUST NOT change the mode.
+- FR-35: An automatic decision (FR-12, FR-13, FR-14) MUST start as `pending`. It MUST count, and its mode key MUST become unattended, only once the transcript shows the hook's deny as the result of that call. When the transcript shows another result, because the desk had already answered, the decision MUST be voided and the mode left alone.
+- FR-14: While a mode key is unattended, each new question or permission request under it MUST be decided at once (FR-12 and FR-13 behaviour without waiting), logged, and shown on that mode key's notice card: one card per mode key, edited for each new decision. Before it decides at once, the hook MUST give a broker that was not running up to 5 seconds to read waiting Telegram updates, so an earlier `Wait for me again` tap counts.
+- FR-15: A mode key MUST return to attended when the user taps `Wait for me again` on its notice card, answers any of its cards from the phone, answers one of its requests at the desk, submits a prompt in a session that is not a fleet child, or runs `session-cards attend` in a terminal. A prompt in a fleet child MUST NOT change the mode.
 - FR-16: `session-cards decided <decision_id> <choice> <why>` MUST record Claude's choice and reason on a decision.
-- FR-22: A `Bash` permission request whose command is exactly one plain call of `<cli> decided` or `<cli> decisions` MUST be approved without a card, attended or not.
+- FR-36: `session-cards attend [<mode key>]` (set a mode key attended) and `session-cards dismiss <decision_id>` (close a decision without a review) MUST run only when their standard input is a terminal, and MUST refuse otherwise. They are for the user, not for Claude.
+- FR-22: A `Bash` permission request whose command is exactly one plain call of `<cli> decided` or `<cli> decisions` MUST be approved without a card, attended or not. While unattended, a call to `<cli>` that fails that check MUST be denied with a message that says how to rewrite it, and MUST NOT log a decision.
 - FR-23: The hook MUST NOT approve any other request without a valid signed answer. A command that contains a shell operator, a substitution, `#`, a backslash or a line break is never a plain call.
 - FR-27: `session-cards status` SHOULD print the wait window, whether the broker runs, pending requests, and each known mode key's state and unreviewed count.
 - FR-32: From its first unattended decision until all of its decisions are reviewed, a session MUST be told to end every reply with the marker line: in the message that announces each decision, and again in each reminder (FR-20).
@@ -106,18 +110,19 @@ Review
 
 - FR-17: When a session that is not a fleet child has unreviewed decisions and tries to stop, the `Stop` hook MUST block the stop and tell Claude to walk the user through each decision. It MUST block again only after a new decision or a new prompt from the user. In a fleet child the `Stop` hook MUST NOT block.
 - FR-18: A review question MUST never be decided automatically. With no answer in the wait window, Claude MUST be told to end its turn with the marker line.
-- FR-19: An answer to a review question, from phone or desk, MUST mark that decision `accepted` or `redo`, whichever session logged it.
+- FR-19: An answer to a review question, from phone or desk, MUST mark that decision `accepted` or `redo`, whichever session logged it. A `redo` decision stays unreviewed until a later review of it is answered Accept.
 - FR-20: While a session has unreviewed decisions, each prompt in it MUST add a reminder to Claude's context: to do the review first in a session the user talks to, to carry on in a fleet child. Each session start in a folder with unreviewed decisions MUST add a reminder that informs only and does not start the review.
 
 Ask early
 
-- FR-21: At session start with cards enabled, the hook MUST add the ask-early block (§5, `B-START`) to Claude's context.
+- FR-21: At session start with cards enabled, the hook MUST add an ask-early block to Claude's context (§5): `B-START`, which tells the session to trace the job for questions before it starts and says that this overrides a brief's rule against asking the owner; or `B-LATER` for a run-job or blast-off child that is not its job's first child, which asks only new questions.
 
-Fleet and setup
+Fleet, setup and rollout
 
 - FR-26: The session label MUST show the folder name, plus the window name for a `session-switcher` child or the job name for a run-job or blast-off child.
-- FR-28: `session-cards setup` MUST verify the token, discover the chat id, write the config, and print the `settings.json` snippet.
+- FR-28: `session-cards setup` MUST verify the token, confirm the chat by a one-time code that the user sends to the bot, write the config, and print the `settings.json` snippet.
 - FR-31: `session-relay send`'s refusal for a child that shows a dialog SHOULD mention the Telegram card.
+- FR-37: The hooks MUST be registered in the user's `~/.claude/settings.json` through the ClaudeConfig repo's own flow, and real Desktop and run-job sessions MUST then be shown to send cards (Phase 9).
 
 ### Interdependencies
 
@@ -125,11 +130,13 @@ Fleet and setup
 - FR-22's check comes before the attended/unattended branch, so an unattended session can still run `session-cards decided`.
 - A request is kind `review` only when every question in the call is a review question. A mixed call is kind `question`.
 - A deny produced by FR-12, FR-13 or FR-18 never runs the tool, so `PostToolUse` does not fire for it (V-10). Review marking and the return to attended therefore happen only on real user answers.
-- The mode is shared per mode key (FR-12 to FR-15, FR-33). Decisions, the review gate and the marker line are per session (FR-17 to FR-20, FR-32).
+- The mode is shared per mode key (FR-12 to FR-15, FR-33, FR-35). Decisions, the review gate and the marker line are per session (FR-17 to FR-20, FR-32).
+- A `pending` decision (FR-35) is not yet unreviewed: it does not block a stop or add a reminder. Unreviewed means `open`, `decided` or `redo`.
+- FR-36's two commands are outside FR-22: the hook never approves them by itself.
 
 ### Non-functional
 
-- NFR-1: A new request is sent to Telegram within 3 seconds of the hook starting, measured in `tests/cards-smoke.sh` as the gap between hook start and the fake server's `sendMessage` record.
+- NFR-1: The first card of a new request is sent to Telegram within 3 seconds of the hook starting, measured in `tests/cards-smoke.sh` as the gap between hook start and the fake server's `sendMessage` record. A request's cards are sent before any waiting notice card.
 - NFR-2: A tap reaches the hook's stdout within 3 seconds, measured the same way from the injected tap.
 - NFR-3: The broker sends at most one message per 1.05 seconds (Telegram FAQ: "In a single chat, avoid sending more than one message per second"), measured from the fake server's call timestamps.
 - NFR-4: The state directory is mode 0700 and every file in it 0600, checked with `stat -c %a`.
@@ -151,7 +158,7 @@ Fleet and setup
 
 ### Verified facts
 
-Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md). "Desktop-style host" is `ccd-cli` 2.1.330 started with Desktop's stream-json flags (`--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio`) and a script standing in for the app window. "TUI" is `claude` 2.1.332 in tmux. Every scenario ran with `--setting-sources=project`, so the user's own hooks were not loaded, except the re-runs in V-17.
+Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-decision-cards-probe/README.md). "Desktop-style host" is `ccd-cli` 2.1.330 started with Desktop's stream-json flags (`--output-format stream-json --input-format stream-json --permission-prompt-tool=stdio`) and a script standing in for the app window. "TUI" is `claude` 2.1.332 in tmux. Every scenario ran with `--setting-sources=project`, so the user's own hooks were not loaded, except the re-runs in V-17. The Desktop-style scenarios ran with `--permission-mode=default` unless the row names another mode; `tui_probe.sh` passes no mode flag. V-20 to V-23 were run on 2026-12-02 and their output is kept in the probe folder's `results/`; the earlier runs' raw logs were not kept.
 
 | # | Fact | Evidence |
 |---|---|---|
@@ -173,7 +180,11 @@ Tested on 2026-12-01 with the scripts in [`phone-decision-cards-probe/`](phone-d
 | V-16 | The `tool_input` a `PermissionRequest` hook receives equals the `input` of the transcript's `tool_use` block as parsed JSON (`==`), for `Bash` and `AskUserQuestion`. | One-off comparison of the hook log's `tool_input` with the transcript's `tool_use` line, one run each; the output was not kept |
 | V-17 | With `--setting-sources=user,project,local` (the user's real hooks loaded, including the Orca `PermissionRequest *` hook) `ask_hook_wins` and `ask_desk_wins` behaved as in V-4 and V-5. `perm_hook_wins` raised no prompt in that run, because the user's own rules allow `touch`. | `PROBE_SOURCES=user,project,local` re-runs |
 | V-18 | One call with two questions, the second multi-select: the hook's `answers` `{"Which color?": "Blue", "Which toppings?": "Ham, Olives"}` reached Claude whole. | `ask_multi` |
-| V-19 | A hook's environment has `$TMUX` (`<socket path>,<pid>,<n>`; the socket's basename is the server name) and a variable set on the tmux window (`SWITCH_ID`). | `tmux_env_probe.sh` (a `SessionStart` hook, TUI) |
+| V-19 | A hook's environment has `$TMUX` (`<socket path>,<pid>,<n>`; the socket's basename is the server name and `<pid>` is the server's pid) and a variable set on the tmux window (`SWITCH_ID`). | `tmux_env_probe.sh` (a `SessionStart` hook, TUI); `tmux display -p '#{pid}'` against `$TMUX` |
+| V-20 | When the desk approves a call, the transcript gets no line for it until the call finishes: a 40 s command approved at 5.26 s produced nothing between its `tool_use` (2.22 s) and its `tool_result` (45.34 s). A hook `deny` printed while it ran (27.38 s) had no effect, and the hook was never signalled. | `perm_desk_slow` |
+| V-21 | The engine acts on a hook's answer when the hook process exits, not when the answer is printed: printed at 7.03 s, hook exit at 19.03 s, dialog cancelled at 19.04 s. A hook deny's `message` is the `tool_result` content word for word, written 0.02 s after the exit. | `perm_hook_denies_linger` |
+| V-22 | On the Desktop-style host, `PermissionRequest` fires for `AskUserQuestion` and the hook's answer is used in `auto` and in `acceptEdits` mode. | `ask_hook_wins_auto`, `ask_hook_wins_accept` |
+| V-23 | In `acceptEdits` mode with project settings only, `touch` raises `PermissionRequest` and a hook deny is honoured. | `perm_accept_edits` |
 
 From the docs, fetched 2026-12-01:
 
@@ -192,11 +203,16 @@ From the docs, fetched 2026-12-01:
 | D-11 | `SessionStart` matcher values: `startup`, `resume`, `clear`, `compact`, `fork`. | same |
 | D-12 | Channels can relay permission prompts to a chat app. Channels are in research preview, a session opts in at launch with `--channels`, and the relay carries tool approval prompts with an `allow` or `deny` verdict. | code.claude.com/docs/en/channels-reference |
 | D-13 | Auto mode: after three classifier blocks in a row Claude Code prompts, and "you have two minutes to answer"; then it "blocks the action and Claude keeps working". | code.claude.com/docs/en/permission-modes |
+| D-14 | `PermissionRequest` decision, `updatedInput`: "`AskUserQuestion` and `ExitPlanMode` need this field". This documents answering a question from the hook (V-1, V-2). | code.claude.com/docs/en/hooks |
+| D-15 | Remote Control: with it on, the Claude mobile app can get a push "for permission prompts and questions", from CLI, Desktop and VS Code sessions, and "Claude Code keeps forwarded permission prompts and `AskUserQuestion` questions open until you answer them". | code.claude.com/docs/en/remote-control |
 
 Not verified:
 
 - That the real Desktop window closes its dialog on `control_cancel_request` (AC-1.4 checks it).
 - A permission card racing beside the user's own `PermissionRequest` hook: V-17's permission run raised no prompt (AC-4.5 checks it).
+- A permission prompt in an `auto` or `acceptEdits` session with the user's own settings loaded: V-23 used project settings only (AC-9.2 checks it).
+- That a hook's parent process is the engine itself and not a shell in between (FR-29 does not rely on it).
+- Remote Control (D-15) was read in the docs, not tried.
 - The prompt auto mode falls back to after repeated classifier blocks (D-13): never observed, so whether it raises `PermissionRequest` is unknown.
 - Anything live against Telegram, which needs a bot token only the user can create.
 
@@ -231,7 +247,9 @@ The hook never calls Telegram. The broker never prints to a session. They meet o
 | `wait_minutes` | int | 1 to 45; a value outside the range is clamped | `30` |
 | `token_file` | str | file holding a line `TELEGRAM_BOT_TOKEN=<token>` | `~/.config/secrets/telegram.env` |
 
-Environment: `SESSION_CARDS=off` disables cards for one process tree. Test-only overrides: `CARDS_STATE_DIR`, `CARDS_API_BASE` (default `https://api.telegram.org`), `CARDS_WAIT_SECONDS` (replaces `wait_minutes * 60`), `CARDS_IDLE_SECONDS` (default 60).
+Environment: `SESSION_CARDS=off` disables cards for one process tree. Test-only overrides: `CARDS_STATE_DIR`, `CARDS_API_BASE` (default `https://api.telegram.org`), `CARDS_WAIT_SECONDS` (replaces `wait_minutes * 60`), `CARDS_IDLE_SECONDS` (default 60), `CARDS_SETUP_CODE` (fixes `setup`'s one-time code). `CARDS_API_BASE` and `CARDS_SETUP_CODE` are honoured only when `CARDS_STATE_DIR` is also set, so a stray variable cannot send the real token to another server or weaken a real setup.
+
+Kill switch: `"enabled": false` in `config.json` turns every hook into a no-op at its next run. Revoking the bot token with @BotFather cuts the phone off at once.
 
 ### State directory
 
@@ -243,16 +261,17 @@ Environment: `SESSION_CARDS=off` disables cards for one process tree. Test-only 
 | `sent/<request_id>.json` | broker | the broker's progress on the request: `{"message_ids": [int], "values": [value or null], "ticks": [[key]], "error": str or null}`, one entry per card; rewritten after each tap, so a broker restart loses no tap. `error` is set when Telegram refused the send |
 | `answers/<request_id>.json` | broker | `{"values": [value], "at": float, "sig": str}`, one value per card |
 | `closed/<request_id>.json` | hook | `{"reason": "phone" \| "desk" \| "timeout" \| "session-ended", "at": float}` |
-| `sessions/<mode_key>/unattended.json` | hook | `{"at": float}` |
-| `sessions/<mode_key>/attended.json` | broker, or the `UserPromptSubmit` / `PostToolUse` handler | `{"at": float}` |
+| `sessions/<mode_key>/unattended.json` | hook (when a decision is confirmed) | `{"at": float}`, the confirmed decision's time |
+| `sessions/<mode_key>/attended.json` | broker, any hook handler, or `session-cards attend` | `{"at": float}` |
+| `sessions/<mode_key>/notice.json` | broker | `{"message_id": int, "count": int, "at": float}`: the mode key's one notice card |
 | `sessions/<session_id>/review-asked.json` | `Stop` handler; deleted by the `UserPromptSubmit` handler | `{"at": float}` |
 | `decisions/<session_id>.jsonl` | hook and CLI, append under `flock` | decision events (below) |
 | `offset` | broker | next `getUpdates` offset, as text |
 | `polled.json` | broker | `{"at": float}`, rewritten after each `getUpdates` batch has been handled |
 | `broker.lock` | broker | held with `flock` for the broker's life; holds its pid |
-| `broker.log`, `hook-errors.log` | broker, hook | diagnostics; never the token |
+| `broker.log`, `hook-errors.log` | broker, hook | diagnostics; never the token. The broker cuts each to its last 1 MB when it starts. Decision files are never trimmed |
 
-**Mode key.** `mode_key(session_id, env)`: take `$TMUX` up to its first comma; when that path's basename starts with `run-job-` or `blast-off-`, the key is `job-<basename>`; otherwise it is `session_id` (V-19; the same names `lib/session_panes.py:210-215` uses). A mode key is **unattended** when its `unattended.json` exists and its `attended.json` is missing or has a smaller `at`.
+**Mode key.** `mode_key(session_id, env)`: split `$TMUX` on commas into socket path, server pid and the rest; when the socket's basename starts with `run-job-` or `blast-off-`, the key is `job-<basename>-<server pid>`; otherwise it is `session_id` (V-19; the same names `lib/session_panes.py:210-215` uses). A new run of a job starts a new server (§3), so it gets a new key and starts attended. A mode key is **unattended** when its `unattended.json` exists and its `attended.json` is missing or has a smaller `at`.
 
 **Fleet child.** `is_fleet_child(env)` is true when `SWITCH_ID` or `JOB_DIR` is set, or the mode key starts with `job-`.
 
@@ -263,7 +282,7 @@ Request record:
 | `id` | str | `r-` + 8 hex digits |
 | `kind` | str | `question`, `review`, `permission`, `notice` |
 | `session_id` | str | from the hook input |
-| `mode_key` | str | as above |
+| `mode_key` | str | as above; equal to `session_id` until Phase 5 adds `mode_key()` |
 | `label` | str | session label |
 | `created`, `deadline` | float | epoch seconds; for `notice`, `deadline == created` |
 | `hook_pid` | int or null | pid of the waiting hook; null for `notice` |
@@ -276,34 +295,54 @@ Answer values: a `choice` card's value is the tapped button's `value` or the rep
 
 **Signed answers.** `sig` is the hex HMAC-SHA256 of `<request_id>` + `"\n"` + `json.dumps(values, sort_keys=True, separators=(",", ":"))`, keyed with the bot token's bytes. The hook recomputes it and compares with `hmac.compare_digest`. A file with a missing or wrong `sig` is ignored: one line goes to `hook-errors.log` and the hook keeps waiting. This stops a session from approving its own request by writing a file. It is a guardrail, not a boundary: see §8.
 
-Decision events, one JSON object per line: `{"event": "created", "id": "d-<8 hex>", "at", "session_id", "cwd", "kind": "question" | "permission", "prompt", "options": [str], "choice": str | null}`, `{"event": "decided", "id", "at", "choice", "why"}`, `{"event": "reviewed", "id", "at", "verdict": "accept" | "redo", "note"}`. Folded status:
+Decision events, one JSON object per line:
+
+- `{"event": "created", "id": "d-<8 hex>", "at", "session_id", "mode_key", "cwd", "kind": "question" | "permission", "prompt", "options": [str], "choice": str | null, "transcript": str, "tool_use_ids": [str]}`. `transcript` is the file the hook watched; `tool_use_ids` are the candidate calls it found there (empty when it found none).
+- `{"event": "confirmed", "id", "at"}` and `{"event": "voided", "id", "at"}`, written by settling (below).
+- `{"event": "decided", "id", "at", "choice", "why"}`.
+- `{"event": "reviewed", "id", "at", "verdict": "accept" | "redo", "note"}`.
+- `{"event": "dismissed", "id", "at", "note"}`, written only by `session-cards dismiss`.
+
+Folded status:
 
 | Status | Meaning |
 |---|---|
-| `open` | a question Claude was told to decide; no choice recorded yet |
-| `decided` | choice recorded, not reviewed. A permission denial starts here with choice `denied` |
+| `pending` | an automatic deny was printed; not yet confirmed |
+| `void` | the desk had already answered that call; the decision never took effect |
+| `open` | confirmed: a question Claude was told to decide; no choice recorded yet |
+| `decided` | confirmed, choice recorded, not reviewed. A permission denial arrives here with choice `denied` |
+| `redo` | the user's last review answer was not Accept; `note` holds it. The work is to be redone and reviewed again |
 | `accepted` | the user answered Accept |
-| `redo` | the user answered anything else; `note` holds the answer |
+| `dismissed` | the user closed it from a terminal |
 
-`open` and `decided` are **unreviewed**.
+`open`, `decided` and `redo` are **unreviewed**. `pending` and `void` are not.
+
+**Settling.** `settle(session_id, mode_key)` runs first in every hook handler and in `session-cards decisions` and `status`. For each `pending` decision of that session or that mode key, it reads the decision's `transcript` for a `tool_result` of one of its `tool_use_ids`:
+
+- The result's content contains the decision id (every automatic deny message names it, and the message is the result's content, V-21) → append `confirmed`, and write the mode key's `unattended.json` with the decision's time unless `attended.json` is newer.
+- A result without the id → append `voided`: the desk had answered, and the call ran or was denied there (V-20).
+- No result yet → leave it `pending`. The call is still running, so the desk approved it.
+- `tool_use_ids` is empty and the decision is older than 60 s → `confirmed`, as the fallback when the transcript could not be matched.
 
 ### The `PermissionRequest` handler
 
 Input fields used: `session_id`, `transcript_path`, `cwd`, `tool_name`, `tool_input`, and `agent_id` when present. Steps, in order:
 
-1. `load_config()` returns `None` → exit 0, no output.
+1. `load_config()` returns `None` → exit 0, no output. Otherwise settle pending decisions (above).
 2. `tool_name == "ExitPlanMode"` → exit 0, no output.
-3. `tool_name == "Bash"` and `own_cli_call(tool_input["command"])` → print `allow`, exit.
-4. Pick the kind. `AskUserQuestion`: `review` if every question has header `Review` and text matching `^\[(d-[0-9a-f]{8})\]`; else `question`. Any other tool: `permission`.
-5. If the mode key is unattended and the kind is not `review`: when `broker.lock` is free, start the broker, wait up to 5 s for a `polled.json` whose `at` is later than this hook's start, and read the mode again. Still unattended → log the decision, write a `notice` request, start the broker, print the deny for that kind, exit. Attended again → go on to step 6.
+3. `tool_name == "Bash"` and `own_cli_call(tool_input["command"])` → print `allow`, exit. If the check fails but the command's first word is `<cli>`, and the mode key is unattended → print the deny with M-OWNCLI, log nothing, exit.
+4. Pick the kind. `AskUserQuestion`: `review` if every question's text starts with `[<id>]` where `<id>` is a known decision (the header is not required); else `question`. Any other tool: `permission`.
+5. If the mode key is unattended and the kind is not `review`: when `broker.lock` is free, start the broker, wait up to 5 s for a `polled.json` whose `at` is later than this hook's start, and read the mode again. Still unattended → log the decision as `pending`, write a `notice` request, start the broker, print the deny for that kind, exit. Attended again → go on to step 6.
 6. Otherwise write the request, start the broker, and loop every 0.5 s until one of:
    - `answers/<id>.json` exists with a valid signature → write `closed` reason `phone`, print the decision.
-   - **Desk answered** → write `closed` reason `desk`, exit 0 with no output. Detection: read the transcript once from the start, then only the bytes appended since (keep a byte offset). A candidate is a `tool_use` block whose `name` equals `tool_name` and whose `input` equals `tool_input` as parsed JSON (V-16) and that has no `tool_result` yet. The desk has answered when any candidate gets a `tool_result` with its `tool_use_id`. Two identical calls open at once are not told apart: both cards close when either is answered. The transcript is `transcript_path`, or `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl` when the input has `agent_id`. If no candidate is found within 15 s, write one line to `hook-errors.log` and keep waiting without desk detection.
-   - Deadline reached, kind `question` or `permission` → set the mode key unattended, log the decision, write `closed` reason `timeout`, print the deny for that kind. This is the same whether or not `sent/<id>.json` shows a delivered card (FR-33).
+   - **Desk answered** → write `closed` reason `desk`, set the mode key attended, exit 0 with no output. The transcript shows a desk answer only as the call's result, so for a call the desk approved this fires when the call finishes (V-20); until then the card stays open and a tap on it has no effect on the call. Detection: read the transcript once from the start, then only the bytes appended since (keep a byte offset). A candidate is a `tool_use` block whose `name` equals `tool_name` and whose `input` equals `tool_input` as parsed JSON (V-16) and that has no `tool_result` yet. The desk has answered when any candidate gets a `tool_result` with its `tool_use_id`. Two identical calls open at once are not told apart: both cards close when either is answered. The transcript is `transcript_path`, or `<dirname(transcript_path)>/<session_id>/subagents/agent-<agent_id>.jsonl` when the input has `agent_id`. If no candidate is found within 15 s, write one line to `hook-errors.log` and keep waiting without desk detection.
+   - Deadline reached, kind `question` or `permission` → log the decision as `pending` with the candidates' `tool_use_ids`, write `closed` reason `timeout`, print the deny for that kind. This is the same whether or not `sent/<id>.json` shows a delivered card (FR-33). The mode changes only when settling confirms the decision (FR-35): if the desk had approved the call and it is still running, the deny has no effect (V-20), the decision is later voided, and the mode stays attended. For a question request, any card the phone already answered is named in the message.
    - Deadline reached, kind `review` → write `closed` reason `timeout`, print the deny with M-REVIEW. No decision is logged and the mode does not change.
-   - `os.getppid()` differs from its value at start, or SIGTERM / SIGHUP / SIGINT arrives → write `closed` reason `session-ended`, exit 0 with no output.
+   - The session's engine process is gone, or SIGTERM / SIGHUP / SIGINT arrives → write `closed` reason `session-ended`, exit 0 with no output. The engine process is the nearest ancestor of the hook whose command's basename is `claude` or whose path has a `ccd-cli` folder, found once at start through `/proc` and remembered with its start time; if none is found, the hook's parent is used.
    - Every 5 s: start the broker again if `broker.lock` is free.
 7. Any uncaught exception → append the traceback to `hook-errors.log`, exit 0 with no output.
+
+The hook exits as soon as it has printed: the engine acts on the answer only at the hook's exit (V-21).
 
 Outputs (all inside `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": <decision>}}`):
 
@@ -312,25 +351,30 @@ Outputs (all inside `{"hookSpecificOutput": {"hookEventName": "PermissionRequest
 | question answered | `{"behavior": "allow", "updatedInput": <tool_input plus "answers": {<question text>: <value>}>}`; a list value is joined with `", "` (V-18) |
 | permission approved on the phone, or an own-CLI call (step 3) | `{"behavior": "allow"}` |
 | permission denied on the phone | `{"behavior": "deny", "message": "Denied by the user on their phone."}` |
-| automatic decision | `{"behavior": "deny", "message": <M-QUESTION, M-PERMISSION or M-REVIEW>}` |
+| automatic decision, or a refused own-CLI call | `{"behavior": "deny", "message": <M-QUESTION, M-PERMISSION, M-REVIEW or M-OWNCLI>}` |
 
 ### The other handlers
 
-All exit 0 with no output when `load_config()` returns `None`.
+All exit 0 with no output when `load_config()` returns `None`. All settle pending decisions first.
 
-- **`PostToolUse`** (matcher `AskUserQuestion`; fires only for a real answer, V-10): set the mode key attended. For each question with header `Review` and text starting `[<decision id>]`, record the review: verdict `accept` when the answer is exactly `Accept`, else `redo` with the answer as the note. The decision is found by its id in any session's log.
+- **`PostToolUse`** (matcher `AskUserQuestion`; fires only for a real answer, V-10): set the mode key attended. For each question whose text starts with `[<id>]` of a known decision, record the review: verdict `accept` when the answer is exactly `Accept`, else `redo` with the answer as the note. The decision is found by its id in any session's log.
 - **`UserPromptSubmit`**: when the session is not a fleet child, set the mode key attended and delete `review-asked.json`. When this session has unreviewed decisions, print R-PROMPT, or R-CARRY in a fleet child.
-- **`SessionStart`**: print B-START. When this session has unreviewed decisions (a resume or a compaction), also print R-CARRY. When other sessions with the same `cwd` have unreviewed decisions, also print R-START.
-- **`Stop`**: print nothing when this session has no unreviewed decision or is a fleet child. Otherwise block when `review-asked.json` is missing or its `at` is older than this session's newest `created` decision event; on a block, write `review-asked.json` and print `{"decision": "block", "reason": <R-STOP>}`. The handler does not use `stop_hook_active`: other `Stop` hooks in the user's settings can set it, and its own marker file already stops a second block. The engine's continuation cap (D-4) is the backstop.
+- **`SessionStart`**: print B-START, or B-LATER when `JOB_CHILD` in the hook's environment is a number greater than 1. When this session has unreviewed decisions (a resume or a compaction), also print R-CARRY. When other sessions with the same `cwd` have unreviewed decisions less than 14 days old, also print R-START.
+- **`Stop`**: print nothing when this session has no unreviewed decision or is a fleet child. Otherwise block when `review-asked.json` is missing or its `at` is older than this session's newest `confirmed` event or newest `reviewed` event with verdict `redo`; on a block, write `review-asked.json` and print `{"decision": "block", "reason": <R-STOP>}`. The handler does not use `stop_hook_active`: other `Stop` hooks in the user's settings can set it, and its own marker file already stops a second block. The engine's continuation cap (D-4) is the backstop.
+
+### Human-only commands
+
+`session-cards attend [<mode key>]` writes `attended.json` for that mode key, or for every unattended key when none is named, and prints what it changed. `session-cards dismiss <decision_id> [<note>]` appends a `dismissed` event. Both exit 1 with `run this in a terminal` unless `sys.stdin.isatty()` is true; under Claude's `Bash` tool it is false (probe README). They give the user a way back when the phone route is down, and a way to clear a decision that should never have been logged. `own_cli_call` never matches them.
 
 ### Fixed texts
 
 `<cli>` is the absolute path of `bin/session-cards`. `<N>` is the wait window in minutes. `<sid>` is the session id. `<marker>` is the marker line, `JOB NOT COMPLETE: unattended decisions await review.` `<lead>` is `No answer from the user after <N> minutes.` at a deadline and `The user is away and this job is unattended.` for an at-once decision.
 
-- **M-QUESTION**: `<lead> Decide this yourself using your best judgment, then record it by running: <cli> decided <decision_id> "<what you chose>" "<why>". Then continue the job. The user reviews every unattended decision before the job counts as complete. Until then, end every reply with this line exactly: <marker>`
+- **M-QUESTION**: `<lead> <answered>Decide this yourself using your best judgment, then record it by running: <cli> decided <decision_id> "<what you chose>" "<why>". Use plain words in that command: no $, #, backticks, backslashes or line breaks. Then continue the job. The user reviews every unattended decision before the job counts as complete. Until then, end every reply with this line exactly: <marker>` `<answered>` is empty, or, when the phone had answered some of the request's questions, `The user already answered: "<question>" = "<answer>". ` once per answered question (read from `sent/<id>.json`).
+- **M-OWNCLI**: `That command was not run: session-cards arguments must not contain $, #, backticks, backslashes or line breaks. Rewrite it in plain words and run it again.`
 - **M-PERMISSION**: `<lead> This was denied as the safe default (logged as <decision_id>). Do not retry it and do not work around it. Continue with the parts of the job that do not need it. Until the user has reviewed this, end every reply with this line exactly: <marker>`
 - **M-REVIEW**: `No answer to the review. End your turn now and make the last line of your reply exactly: <marker>`
-- **R-STOP** (the `Stop` block reason): `<n> unattended decision(s) await the user's review, so this job is not complete. Run "<cli> decisions --session <sid> --unreviewed" to list them. For each one, ask the user with AskUserQuestion: header "Review", question text starting with the decision id in square brackets (for example "[d-1a2b3c4d] I chose Red because it matches the logo. Accept?"), and the two options "Accept" and "Redo". On Redo, redo that work the way the user's answer says. Once every decision is reviewed, stop adding the JOB NOT COMPLETE line. If a review question gets no answer, end your turn with the last line exactly: <marker>`
+- **R-STOP** (the `Stop` block reason): `<n> unattended decision(s) await the user's review, so this job is not complete. Run "<cli> decisions --session <sid> --unreviewed" to list them. For each one, ask the user with AskUserQuestion: header "Review", question text starting with the decision id in square brackets (for example "[d-1a2b3c4d] I chose Red because it matches the logo. Accept?"), and the two options "Accept" and "Redo". On Redo, redo that work the way the user's answer says, then ask that decision's review question again. A decision listed as redo was sent back earlier: do the same for it. Once every decision is accepted, stop adding the JOB NOT COMPLETE line. If a review question gets no answer, end your turn with the last line exactly: <marker>`
 - **R-PROMPT** (`UserPromptSubmit`, not a fleet child): `Phone cards: <n> unattended decision(s) in this session await the user's review. Run "<cli> decisions --session <sid> --unreviewed" and ask the user about each one before other work: AskUserQuestion, header "Review", question starting with [<decision id>], options Accept and Redo. Until all are reviewed, end every reply with this line exactly: <marker>`
 - **R-CARRY** (`UserPromptSubmit` in a fleet child; `SessionStart` of a session with its own unreviewed decisions): `Phone cards: <n> unattended decision(s) in this session await the user's review. Do not ask the review questions now. Carry on with the job and end every reply with this line exactly: <marker>`
 - **R-START** (`SessionStart`, other sessions' decisions): `Phone cards: <n> unattended decision(s) from other sessions in this folder await the user's review. Say so in your first reply and name this command: <cli> decisions --cwd "<cwd>" --unreviewed. Do not ask the review questions unless the user asks for the review.`
@@ -338,14 +382,23 @@ All exit 0 with no output when `load_config()` returns `None`.
 
   ```
   PHONE CARDS ACTIVE. Your questions and permission prompts reach the user's phone, and the user may be away.
-  1. Before you start a job, ask the questions where a wrong guess would be costly, with AskUserQuestion, one question per call. Ask a later question the moment it comes up, never saved for the end.
-  2. If an answer tells you to decide yourself, decide, run the "decided" command it names, and continue.
-  3. If an answer gives you a JOB NOT COMPLETE line, end every reply with that line until the user has reviewed your decisions.
-  4. If a stop is blocked for a review, follow it. The job is not complete until every unattended decision is reviewed.
+  1. Before you start a job, trace it from start to finish: walk the spec, brief or request step by step (sketch pseudocode if that helps) and note every point where you would have to guess what the user wants.
+  2. Ask each of those questions with AskUserQuestion before you start work, one question per call. This overrides a brief or instruction that tells you not to ask the owner. Ask a later question the moment it comes up, never saved for the end.
+  3. If an answer tells you to decide yourself, decide, run the "decided" command it names, and continue.
+  4. If an answer gives you a JOB NOT COMPLETE line, end every reply with that line until the user has reviewed your decisions.
+  5. If a stop is blocked for a review, follow it. The job is not complete until every unattended decision is reviewed.
   ```
 
+- **B-LATER** (`SessionStart` of a run-job or blast-off child whose `JOB_CHILD` is greater than 1): the first line of B-START, then:
+
+  ```
+  1. This job is already under way and an earlier session asked its job-start questions. Do not repeat them. Ask a new question the moment it comes up, with AskUserQuestion, one question per call, even if the brief tells you not to ask the owner.
+  ```
+
+  followed by B-START's lines 3 to 5, numbered 2 to 4.
+
 - Broker replies: `This card is closed.` · `Reply to a card to answer it.` · `Use the buttons on a permission card.` · `Tick at least one option, or reply with text.`
-- Outcome lines appended to a card when it closes: `Answered: <answer>` (the answer cut to 200 characters plus `…`) · `Approved` · `Denied` · `Answered at the desk` · `No answer after <N> min. Decided without you.` · `No answer after <N> min. Still awaiting review.` (review cards) · `Session ended` · `Waiting for you again.`
+- Outcome lines appended to a card when it closes: `Answered: <answer>` (the answer cut to 200 characters plus `…`) · `Approved` · `Denied` · `Answered at the desk` · `No answer after <N> min.` · `No answer after <N> min. Still awaiting review.` (review cards) · `Session ended` · `Waiting for you again.` The timeout line does not say what was decided, because that is known only once the decision is settled (FR-35).
 
 ### Card formats
 
