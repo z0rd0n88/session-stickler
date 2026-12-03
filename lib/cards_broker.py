@@ -176,16 +176,20 @@ class Broker:
                 log(f"getUpdates: {e}")
                 self.stop.wait(RETRY_DELAY)
                 continue
-            for upd in updates:
-                cq = self.from_owner(upd)
-                try:
-                    if cq:
-                        self.handle_tap(cq)
-                except Exception as e:
-                    log(f"update {upd.get('update_id')}: {type(e).__name__}: {e}")
-                offset = max(offset, upd["update_id"] + 1)
-            write_text(offset_file, str(offset))
-            store.write_json(store.path("polled.json"), {"at": time.time()})
+            try:
+                for upd in updates:
+                    try:
+                        cq = self.from_owner(upd)
+                        if cq:
+                            self.handle_tap(cq)
+                    except Exception as e:
+                        log(f"update {upd.get('update_id')}: {type(e).__name__}: {e}")
+                    offset = max(offset, int(upd.get("update_id", -1)) + 1)
+                write_text(offset_file, str(offset))
+                store.write_json(store.path("polled.json"), {"at": time.time()})
+            except Exception as e:  # never let the inbox thread die quietly
+                log(f"inbox: {type(e).__name__}: {e}")
+                self.stop.wait(RETRY_DELAY)
 
 
 def write_text(path, text: str) -> None:

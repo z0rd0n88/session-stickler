@@ -4,6 +4,7 @@
 # HOME, the state dir and the config all live in a temp dir; touches nothing else.
 # Usage: tests/cards-smoke.sh
 # shellcheck disable=SC2015  # `ok` always succeeds, so `test && ok || bad` is a safe if/else here
+# shellcheck disable=SC2016  # `until_t N eval '...'` is single-quoted on purpose: re-expanded each poll
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
