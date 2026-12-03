@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# session-cards: phone decision cards for Claude Code sessions.
+# A blocked AskUserQuestion becomes a Telegram card; a tap on the phone answers it.
+# Usage: session-cards hook          (a Claude Code hook: hook JSON on stdin)
+#        session-cards setup [--yes] (confirm the bot token and your chat, print the settings snippet)
+# Config: ~/.config/session-cards/config.json (CARDS_CONFIG). State: ~/.local/state/session-cards/.
+# SESSION_CARDS=off disables cards for one process tree.
+set -euo pipefail
+
+LIB="$(cd "$(dirname "$(readlink -f "$0")")/../lib" && pwd)"
+exec python3 "$LIB/session_cards.py" "$@"
