@@ -103,10 +103,9 @@ class Broker:
                                 needed=still_open)
             except TelegramError as e:
                 self.last_send = time.monotonic()
-                if not refused(e):
-                    return  # closed while Telegram was down; the next pass closes it
-                sent["error"] = str(e)  # FR-33: not sent again; the request runs to its deadline
-                break
+                if refused(e):
+                    sent["error"] = str(e)  # FR-33: not sent again; the request runs to its deadline
+                break  # else closed while Telegram was down: record what was sent, so it is closed too
             self.last_send = time.monotonic()
             sent["message_ids"].append(msg["message_id"])
         store.write_json(store.path("sent", f"{rid}.json"), sent)

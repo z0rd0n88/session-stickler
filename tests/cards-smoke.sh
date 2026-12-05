@@ -353,6 +353,18 @@ e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
 assert e[-1]["params"]["reply_markup"] == {"inline_keyboard": []}' && ok "$variant: card ends in Answered at the desk, no buttons" || bad "$variant: closing edit: $(last_edit "$base")"
 done
 
+T="$TX/s31b.jsonl"; tx_ask "$T" T0; tx_result "$T" T0
+py 'import json,sys  # the same question asked again: a second tool_use T1 with the same input
+lines = open(sys.argv[1]).read().splitlines(); ask = json.loads(lines[1])
+ask["message"]["content"][0]["id"] = "T1"; open(sys.argv[1], "a").write(json.dumps(ask) + "\n")' "$T"
+mk_desk_event "$WORK/ev31b" "$T" s31b
+start_hook "$WORK/o31b" "$WORK/ev31b"; base=$(ncalls)
+sleep 2
+hook_running && [ -n "$MID" ] && ok "an earlier identical call, already answered, does not close the new card" || bad "earlier identical call closed the card"
+tx_result "$T" T1
+until_t 30 eval '! hook_running' && until_t 50 eval 'test "$(last_edit $base)" = "Answered at the desk"' \
+  && ok "the new call's own result closes it" || bad "second call's result: $(last_edit "$base")"
+
 echo "AC-3.2 the session ends"
 start_hook "$WORK/o32"; base=$(ncalls)
 kill -TERM "$HOOK"
@@ -385,8 +397,12 @@ mk_event "$WORK/ev33b" '{"questions": [Q("Session B?", ["B1", "B2"])]}' s33b
 "$CLI" hook <"$WORK/ev33b" >"$WORK/o33b" & HB=$!
 until_t 100 eval 'test "$(find "$CARDS_STATE_DIR/sent" -name "r-*.json" | wc -l)" = 2' && ok "both cards sent" || bad "both cards sent"
 BP=$(cat "$CARDS_STATE_DIR/broker.lock")
-kill -0 "$BP" 2>/dev/null && [ "$(pgrep -fc '^[^ ]*python3 [^ ]*/cards_broker\.py$')" = 1 ] && ok "broker.lock names the one live broker ($BP)" || bad "brokers: $(pgrep -fa cards_broker.py)"
-! python3 "$ROOT/lib/session_panes.py" tree "$$" 2>/dev/null | grep -qw "$BP" && ok "the broker is not in the hooks' process tree" || bad "broker in the tree"
+# brokers of this run only: a real broker elsewhere on the machine has another CARDS_STATE_DIR
+ours() { for p in $(pgrep -f '^[^ ]*python3 [^ ]*/cards_broker\.py$'); do
+  tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "CARDS_STATE_DIR=$CARDS_STATE_DIR" && echo "$p"; done; }
+kill -0 "$BP" 2>/dev/null && [ "$(ours)" = "$BP" ] && ok "broker.lock names the one live broker ($BP)" || bad "brokers: $(ours)"
+tree=$(python3 "$ROOT/lib/session_panes.py" tree "$$" 2>/dev/null)
+grep -qw "$HA" <<<"$tree" && ! grep -qw "$BP" <<<"$tree" && ok "the broker is not in the hooks' process tree" || bad "tree: $tree (broker $BP)"
 RA=$(rid_of s33a); RB=$(rid_of s33b)
 tap "$RA:0:1" "$CHAT" "$(msg_n "$RA" 0)"; tap "$RB:0:0" "$CHAT" "$(msg_n "$RB" 0)"
 until_t 50 eval '! kill -0 $HA 2>/dev/null && ! kill -0 $HB 2>/dev/null'
