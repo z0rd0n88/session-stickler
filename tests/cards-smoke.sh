@@ -69,12 +69,14 @@ m = {"chat_id": int(sys.argv[1]), "text": sys.argv[2]}
 if len(sys.argv) > 3: m["reply_to"] = int(sys.argv[3])
 print(json.dumps(m))' "$CHAT" "$@")" >/dev/null; }
 # mk_event <file> <tool_input as a Python expression; Q(text, labels, multi=False, desc="") builds a question>
+#          [session id, default sess-2]
 mk_event() { py 'import json,sys
 def Q(text, labels, multi=False, desc=""):
     return {"question": text, "header": "H", "multiSelect": multi,
             "options": [{"label": l, "description": desc} for l in labels]}
-json.dump({"hook_event_name": "PermissionRequest", "session_id": "sess-2",
+json.dump({"hook_event_name": "PermissionRequest",
   "transcript_path": "/home/someone/.claude/projects/secret-transcript.jsonl",
+  "session_id": sys.argv[3] if len(sys.argv) > 3 else "sess-2",
   "cwd": "/home/someone/private-folder/proj", "permission_mode": "default",
   "tool_name": "AskUserQuestion", "tool_input": eval(sys.argv[2])}, open(sys.argv[1], "w"))' "$1" "$2"; }
 answers_of() { py 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1]).read())["hookSpecificOutput"]["decision"]["updatedInput"]["answers"], sort_keys=True))' "$1" 2>/dev/null; }
@@ -273,7 +275,7 @@ calls_since 0 | py 'import json,sys
 s = [c for c in json.load(sys.stdin) if c["method"] == "sendMessage"][-1]["params"]["text"]
 assert len(s.encode("utf-16-le")) // 2 <= 3800, len(s.encode("utf-16-le")) // 2
 assert s.splitlines()[0] == "Question · proj", s.splitlines()[0]' && ok "sent text is at most 3800 UTF-16 units, first line Question · proj" || bad "sent text length"
-post /_test/fail '{"method": "editMessageText", "code": 400}' >/dev/null
+post /_test/fail '{"method": "editMessageText", "status": 400}' >/dev/null
 reply "$LONG" "$MID"
 until_t 30 eval '! hook_running'
 until_t 50 eval 'calls_since $base | grep -q editMessageReplyMarkup'
@@ -290,8 +292,8 @@ n=$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMes
 [ "$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMessageText" for c in json.load(sys.stdin)))')" = "$n" ] \
   && ok "the refused edit is not repeated" || bad "the refused edit is repeated"
 start_hook "$WORK/o25b"; base=$(ncalls)
-post /_test/fail '{"method": "editMessageText", "code": 400}' >/dev/null
-post /_test/fail '{"method": "editMessageReplyMarkup", "code": 400, "times": 20}' >/dev/null
+post /_test/fail '{"method": "editMessageText", "status": 400}' >/dev/null
+post /_test/fail '{"method": "editMessageReplyMarkup", "status": 400, "times": 20}' >/dev/null
 tap "$RID:0:0" "$CHAT" "$MID"
 until_t 30 eval '! hook_running'
 until_t 50 eval '! ls "$CARDS_STATE_DIR"/{requests,sent,answers,closed}/"$RID".json >/dev/null 2>&1' && until_t 100 broker_idle \
@@ -306,7 +308,162 @@ assert not any("parse_mode" in x["params"] for x in c)
 assert "secret-transcript" not in raw and "/home/someone/private-folder" not in raw' \
   && ok "callback_data at most 64 bytes, no parse_mode, no transcript path or full cwd" || bad "limits across all calls"
 
-echo "AC-1.6 / AC-2.6 constraints"
+post /_test/fail '{"method": "editMessageReplyMarkup", "status": 400, "times": 0}' >/dev/null
+TX="$WORK/tx"; mkdir -p "$TX"
+# mk_desk_event <file> <transcript> <session id> [agent id]: the AC-1.1 question, pointed at a transcript
+mk_desk_event() { py 'import json,sys
+ev = json.load(open(sys.argv[1])); ev["transcript_path"] = sys.argv[3]; ev["session_id"] = sys.argv[4]
+if len(sys.argv) > 5: ev["agent_id"] = sys.argv[5]
+json.dump(ev, open(sys.argv[2], "w"))' "$EVENT" "$@"; }
+# tx_ask <file> <id>: an unrelated earlier tool_result, then a tool_use <id> for the AC-1.1 question
+# whose JSON keys are in reverse order
+tx_ask() { mkdir -p "$(dirname "$1")"; py 'import json,sys
+ti = json.load(open(sys.argv[1]))["tool_input"]
+rev = lambda o: {k: rev(o[k]) for k in reversed(list(o))} if isinstance(o, dict) else [rev(x) for x in o] if isinstance(o, list) else o
+line = lambda role, block: json.dumps({"type": role, "message": {"role": role, "content": [block]}}) + "\n"
+with open(sys.argv[2], "w") as f:
+    f.write(line("user", {"type": "tool_result", "tool_use_id": "OLD", "content": "earlier"}))
+    f.write(line("assistant", {"type": "tool_use", "id": sys.argv[3], "name": "AskUserQuestion", "input": rev(ti)}))' "$EVENT" "$1" "$2"; }
+# tx_result <file> <id>: the desk's answer to tool_use <id>
+tx_result() { py 'import json,sys
+open(sys.argv[1], "a").write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+  {"type": "tool_result", "tool_use_id": sys.argv[2], "content": "answered at the desk"}]}}) + "\n")' "$1" "$2"; }
+# last_edit <n>: last line of the newest editMessageText after the first n calls
+last_edit() { calls_since "$1" | py 'import json,sys
+e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
+print(e[-1]["params"]["text"].splitlines()[-1] if e else "")'; }
+send_times() { calls_since "$1" | py 'import json,sys
+print(" ".join(f"{c[\"at\"]:.2f}" for c in json.load(sys.stdin) if c["method"] == "sendMessage"))'; }
+now() { date +%s.%N; }
+rid_of() { py 'import glob,json,sys
+print(next(json.load(open(f))["id"] for f in glob.glob(sys.argv[1] + "/requests/r-*.json") if json.load(open(f))["session_id"] == sys.argv[2]))' "$CARDS_STATE_DIR" "$1" 2>/dev/null; }
+
+echo "AC-3.1 a desk answer closes the card"
+for variant in main subagent; do
+  if [ "$variant" = main ]; then T="$TX/s31.jsonl"; LINES="$T"; mk_desk_event "$WORK/ev31" "$T" s31
+  else T="$TX/s31a.jsonl"; LINES="$TX/s31a/subagents/agent-ag1.jsonl"; mk_desk_event "$WORK/ev31" "$T" s31a ag1; fi
+  tx_ask "$LINES" T1
+  start_hook "$WORK/o31" "$WORK/ev31"; base=$(ncalls)
+  tx_result "$LINES" T1
+  until_t 30 eval '! hook_running' && wait "$HOOK" && [ ! -s "$WORK/o31" ] \
+    && ok "$variant: hook exits 0, silent, within 3 s of the desk answer" || bad "$variant: hook after the desk answer: $(cat "$WORK/o31")"
+  until_t 50 eval 'test "$(last_edit $base)" = "Answered at the desk"' && calls_since "$base" | py 'import json,sys
+e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
+assert e[-1]["params"]["reply_markup"] == {"inline_keyboard": []}' && ok "$variant: card ends in Answered at the desk, no buttons" || bad "$variant: closing edit: $(last_edit "$base")"
+done
+
+echo "AC-3.2 the session ends"
+start_hook "$WORK/o32"; base=$(ncalls)
+kill -TERM "$HOOK"
+until_t 30 eval '! hook_running'
+until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && [ ! -s "$WORK/o32" ] \
+  && ok "SIGTERM: card ends in Session ended" || bad "SIGTERM: $(last_edit "$base")"
+start_hook "$WORK/o32b"; base=$(ncalls)
+kill -KILL "$HOOK"; wait "$HOOK" 2>/dev/null
+until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && ok "SIGKILL: the broker ends the card within 5 s" || bad "SIGKILL: $(last_edit "$base")"
+FC="$WORK/fc"; mkdir -p "$FC"
+py 'import json,sys; json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": sys.argv[1]}]}]}}, open(sys.argv[2], "w"))' \
+  "\"$CLI\" hook <\"$EVENT\" >\"$WORK/o32c\"; true" "$FC/settings.json"
+until_t 100 eval 'test -z "$(latest_request)"'; base=$(ncalls)
+sleep 6011 | FAKE_DELAY=0 "$ROOT/tests/fake-bin/claude" --settings "$FC/settings.json" hi >/dev/null 2>&1 &
+FCPID=$!
+until_t 50 eval 'test -n "$(latest_request)"'; RID=$(latest_request)
+HOOK=$(py 'import json,sys; print(json.load(open(sys.argv[1]))["hook_pid"])' "$CARDS_STATE_DIR/requests/$RID.json")
+FCKIDS=$(pgrep -P "$FCPID" -x sleep)
+kill "$FCPID"
+until_t 30 eval '! hook_running' && until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && [ ! -s "$WORK/o32c" ] \
+  && ok "claude killed with a shell in between: hook exits silently, card ends in Session ended" || bad "claude killed: hook running=$(hook_running && echo yes || echo no) edit=$(last_edit "$base")"
+for p in $FCKIDS $(pgrep -f '^sleep 6011$'); do kill "$p" 2>/dev/null; done
+hook_running && kill "$HOOK"
+
+echo "AC-3.3 one broker for two sessions, and it survives"
+until_t 100 broker_idle
+mk_event "$WORK/ev33a" '{"questions": [Q("Session A?", ["A1", "A2"])]}' s33a
+mk_event "$WORK/ev33b" '{"questions": [Q("Session B?", ["B1", "B2"])]}' s33b
+"$CLI" hook <"$WORK/ev33a" >"$WORK/o33a" & HA=$!
+"$CLI" hook <"$WORK/ev33b" >"$WORK/o33b" & HB=$!
+until_t 100 eval 'test "$(find "$CARDS_STATE_DIR/sent" -name "r-*.json" | wc -l)" = 2' && ok "both cards sent" || bad "both cards sent"
+BP=$(cat "$CARDS_STATE_DIR/broker.lock")
+kill -0 "$BP" 2>/dev/null && [ "$(pgrep -fc 'cards_broker.py')" = 1 ] && ok "broker.lock names the one live broker ($BP)" || bad "brokers: $(pgrep -fa cards_broker.py)"
+! python3 "$ROOT/lib/session_panes.py" tree "$$" 2>/dev/null | grep -qw "$BP" && ok "the broker is not in the hooks' process tree" || bad "broker in the tree"
+RA=$(rid_of s33a); RB=$(rid_of s33b)
+tap "$RA:0:1" "$CHAT" "$(msg_n "$RA" 0)"; tap "$RB:0:0" "$CHAT" "$(msg_n "$RB" 0)"
+until_t 50 eval '! kill -0 $HA 2>/dev/null && ! kill -0 $HB 2>/dev/null'
+[ "$(answers_of "$WORK/o33a")" = '{"Session A?": "A2"}' ] && [ "$(answers_of "$WORK/o33b")" = '{"Session B?": "B1"}' ] \
+  && ok "each tap reaches its own hook" || bad "taps crossed: $(cat "$WORK/o33a") / $(cat "$WORK/o33b")"
+start_hook "$WORK/o33c"; BP=$(cat "$CARDS_STATE_DIR/broker.lock")
+kill "$BP"
+until_t 60 eval '! broker_idle && test "$(cat "$CARDS_STATE_DIR/broker.lock")" != "$BP"' && ok "a killed broker is replaced within 6 s" || bad "no new broker"
+tap "$RID:0:1" "$CHAT" "$MID"
+until_t 50 eval '! hook_running'
+grep -q '"Which color?": "Blue"' "$WORK/o33c" && ok "the new broker answers a tap" || bad "tap after broker restart: $(cat "$WORK/o33c")"
+start_hook "$WORK/o33d" "$EV21"
+tap "$RID:0:1" "$CHAT" "$(msg_n "$RID" 0)"
+until_t 30 eval 'py "import json,sys; assert json.load(open(sys.argv[1]))[\"values\"][0] == \"Blue\"" "$CARDS_STATE_DIR/sent/$RID.json" 2>/dev/null'
+kill "$(cat "$CARDS_STATE_DIR/broker.lock")"
+tap "$RID:1:0" "$CHAT" "$(msg_n "$RID" 1)"
+until_t 100 eval '! hook_running'
+[ "$(answers_of "$WORK/o33d")" = '{"Which color?": "Blue", "Which size?": "S"}' ] \
+  && ok "broker killed between two taps: both answers arrive" || bad "two taps across a restart: $(cat "$WORK/o33d")"
+until_t 100 eval 'test -z "$(latest_request)"'; BP=$(cat "$CARDS_STATE_DIR/broker.lock")
+until_t 40 broker_idle && ! kill -0 "$BP" 2>/dev/null && ok "the broker exits within 4 s of the last request" || bad "broker still up"
+
+echo "AC-3.4 Telegram errors"
+until_t 100 broker_idle
+post /_test/fail '{"method": "sendMessage", "status": 500, "times": -1}' >/dev/null
+CARDS_WAIT_SECONDS=3 "$CLI" hook <"$EVENT" >"$WORK/o34" & H=$!
+until_t 50 eval '! kill -0 $H 2>/dev/null' && ! grep -q allow "$WORK/o34" && ok "500 on every send: hook ends within 5 s, no allow" || bad "500 on every send"
+post /_test/fail '{"method": "sendMessage", "status": 500, "times": 0}' >/dev/null
+until_t 100 broker_idle
+post /_test/fail '{"method": "sendMessage", "status": 429, "retry_after": 2}' >/dev/null
+base=$(ncalls); start_hook "$WORK/o34b"
+send_times "$base" | py 'import sys
+t = [float(x) for x in sys.stdin.read().split()]
+assert len(t) == 2 and t[1] - t[0] >= 2, t' && ok "429 retry_after 2: sent once, 2 s after the refusal" || bad "429: $(send_times "$base")"
+tap "$RID:0:0" "$CHAT" "$MID"; until_t 30 eval '! hook_running'
+until_t 100 eval 'test -z "$(latest_request)"'
+post /_test/fail '{"method": "sendMessage", "status": 400}' >/dev/null
+base=$(ncalls); CARDS_WAIT_SECONDS=4 "$CLI" hook <"$EVENT" >"$WORK/o34c" & H=$!
+until_t 50 eval 'grep -lq "\"error\": \"" "$CARDS_STATE_DIR"/sent/r-*.json 2>/dev/null' && ok "400 on send: sent/<id>.json has error" || bad "400: no error in sent"
+grep -q 'sendMessage: 400' "$CARDS_STATE_DIR/broker.log" && ok "broker.log names the error" || bad "broker.log: $(tail -3 "$CARDS_STATE_DIR/broker.log")"
+until_t 60 eval '! kill -0 $H 2>/dev/null'
+[ "$(send_times "$base" | wc -w)" = 1 ] && ! grep -q allow "$WORK/o34c" && ok "400 on send: one sendMessage, no allow" || bad "400: sends $(send_times "$base")"
+
+echo "AC-3.5 pacing"
+until_t 100 eval 'test -z "$(latest_request)"'
+for s in 1 2 3; do mk_event "$WORK/ev35$s" "{\"questions\": [Q(\"Pace $s?\", [\"x\", \"y\"])]}" "s35-$s"; done
+base=$(ncalls); t0=$(now)
+H35=""; for s in 1 2 3; do "$CLI" hook <"$WORK/ev35$s" >"$WORK/o35$s" & H35="$H35 $!"; done
+until_t 150 eval 'test "$(send_times $base | wc -w)" = 3'
+send_times "$base" | py 'import sys
+t = sorted(float(x) for x in sys.stdin.read().split()); t0 = float(sys.argv[1])
+assert len(t) == 3 and t[0] - t0 <= 3, (t0, t)
+assert all(1.0 <= b - a <= 3 for a, b in zip(t, t[1:])), t' "$t0" && ok "three requests: sends 1.0-3 s apart, first within 3 s" || bad "pacing: t0=$t0 $(send_times "$base")"
+for h in $H35; do kill -TERM "$h" 2>/dev/null; done
+
+echo "AC-3.7 the card delay"
+until_t 100 eval 'test -z "$(latest_request)"'; until_t 100 broker_idle
+write_config "{\"chat_id\": $CHAT, \"token_file\": \"$WORK/token.env\", \"card_delay_seconds\": 3}"
+tx_ask "$TX/s37.jsonl" T7; mk_desk_event "$WORK/ev37" "$TX/s37.jsonl" s37
+base=$(ncalls); "$CLI" hook <"$WORK/ev37" >"$WORK/o37" & H=$!
+sleep 1; tx_result "$TX/s37.jsonl" T7
+until_t 30 eval '! kill -0 $H 2>/dev/null' && wait "$H" && [ ! -s "$WORK/o37" ] && [ -z "$(latest_request)" ] && [ "$(ncalls)" = "$base" ] \
+  && ok "desk answers inside the delay: silent exit, no request, no Telegram call" || bad "desk inside the delay: calls $(calls_since "$base" | head -c 300)"
+tx_ask "$TX/s37b.jsonl" T8; mk_desk_event "$WORK/ev37b" "$TX/s37b.jsonl" s37b
+base=$(ncalls); t0=$(now); "$CLI" hook <"$WORK/ev37b" >"$WORK/o37b" & H=$!
+until_t 100 eval 'test -n "$(send_times $base)"'
+py 'import sys; d = float(sys.argv[2]) - float(sys.argv[1]); assert 3 <= d <= 6, d' "$t0" "$(send_times "$base" | cut -d' ' -f1)" \
+  && ok "no answer: first send 3-6 s after the hook starts" || bad "delay 3: t0=$t0 sent $(send_times "$base")"
+kill -TERM "$H"; until_t 100 eval 'test -z "$(latest_request)"'
+write_config "{\"chat_id\": $CHAT, \"token_file\": \"$WORK/token.env\", \"card_delay_seconds\": 500}"
+base=$(ncalls); t0=$(now); CARDS_WAIT_SECONDS=10 "$CLI" hook <"$WORK/ev37b" >"$WORK/o37c" & H=$!
+until_t 100 eval 'test -n "$(send_times $base)"'
+py 'import sys; d = float(sys.argv[2]) - float(sys.argv[1]); assert 4 <= d <= 7, d' "$t0" "$(send_times "$base" | cut -d' ' -f1)" \
+  && ok "delay 500 with a 10 s window: first send about 5 s in" || bad "delay 500: t0=$t0 sent $(send_times "$base")"
+kill -TERM "$H"; until_t 100 eval 'test -z "$(latest_request)"'
+write_config "{\"chat_id\": $CHAT, \"token_file\": \"$WORK/token.env\", \"card_delay_seconds\": 0}"
+
+echo "AC-1.6 / AC-2.6 / AC-3.8 constraints"
 files=("$ROOT/bin/session-cards" "$ROOT"/lib/cards_*.py "$ROOT/lib/session_cards.py")
 py 'import ast,sys
 bad = []

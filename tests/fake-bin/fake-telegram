@@ -6,8 +6,8 @@ editMessageReplyMarkup}.
 Test controls:
   POST /_test/tap     {"chat_id", "message_id", "data", "from_id"?}       -> {"update_id"}
   POST /_test/message {"chat_id", "text", "reply_to"?, "from_id"?}        -> {"update_id"}
-  POST /_test/fail    {"method", "code", "times"?}  the next <times> (default 1) calls to <method> are
-                      recorded, then refused with <code>
+  POST /_test/fail    {"method", "status", "retry_after"?, "times"?}  the next <times> (default 1; -1 for
+                      every call; 0 clears) calls to <method> are recorded, then refused with <status>
   GET  /_test/calls   -> [{"method", "params", "at"}]
 Usage: fake-telegram <port-file>
 """
@@ -22,7 +22,7 @@ lock = threading.Condition()
 updates: list[dict] = []
 calls: list[dict] = []
 next_message_id = [100]
-fail_next: dict[str, list] = {}  # method -> [HTTP code, calls left to refuse]
+fail_next: dict[str, list] = {}  # method -> [HTTP status, calls left to refuse, retry_after]
 
 
 def add_update(kind: str, body: dict) -> int:
@@ -72,19 +72,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"update_id": add_update("message", msg)})
         if self.path == "/_test/fail":
             with lock:
-                fail_next[params["method"]] = [int(params["code"]), int(params.get("times", 1))]
+                if int(params.get("times", 1)) == 0:
+                    fail_next.pop(params["method"], None)
+                else:  # times -1: every call
+                    fail_next[params["method"]] = [int(params["status"]), int(params.get("times", 1)),
+                                                   params.get("retry_after")]
             return self.reply({"ok": True})
 
         method = self.path.rsplit("/", 1)[-1]
         with lock:
             calls.append({"method": method, "params": params, "at": time.time()})
-            code = None
-            if method in fail_next:
-                code, fail_next[method][1] = fail_next[method][0], fail_next[method][1] - 1
-                if fail_next[method][1] <= 0:
+            fail = fail_next.get(method)
+            if fail:
+                fail[1] -= 1
+                if fail[1] == 0:
                     del fail_next[method]
-        if code:
-            return self.reply({"ok": False, "error_code": code, "description": "Bad Request: test failure"}, code)
+        if fail:
+            body = {"ok": False, "error_code": fail[0], "description": f"test failure {fail[0]}"}
+            if fail[2] is not None:
+                body["parameters"] = {"retry_after": fail[2]}
+            return self.reply(body, fail[0])
         if method == "getMe":
             return self.reply({"ok": True, "result": {"id": 1, "is_bot": True, "username": "fake_bot"}})
         if method == "sendMessage":
