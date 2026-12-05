@@ -138,10 +138,11 @@ class DeskWatch:
             if not isinstance(block, dict):
                 continue
             if (block.get("type") == "tool_use" and block.get("name") == self.tool_name
-                    and block.get("input") == self.tool_input):
-                self.candidate_ids.append(block.get("id"))
-                self.open.add(block.get("id"))
-            elif block.get("type") == "tool_result" and block.get("tool_use_id") in self.open:
+                    and block.get("input") == self.tool_input and isinstance(block.get("id"), str)):
+                self.candidate_ids.append(block["id"])
+                self.open.add(block["id"])
+            elif (block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str)
+                  and block["tool_use_id"] in self.open):
                 if self.first_read:  # an earlier identical call, answered before this hook started
                     self.open.discard(block["tool_use_id"])
                     self.candidate_ids.remove(block["tool_use_id"])
@@ -272,6 +273,9 @@ def handle_permission_request(ev: dict, config: dict) -> dict | None:
     except SessionEnded:
         close("session-ended")
         return None
+    except Exception:
+        close("error")  # else the broker would call a live session's card "Session ended"
+        raise
 
 
 def hook() -> int:
@@ -313,7 +317,7 @@ def setup(args: list[str]) -> int:
     cfg = store.read_raw_config() or {}
     token = store.read_token(cfg)
     if not token:
-        print(f"setup: no TELEGRAM_BOT_TOKEN in {store.token_file(cfg)}\n"
+        print(f"setup: no valid TELEGRAM_BOT_TOKEN in {store.token_file(cfg)}\n"
               f"Create a bot with @BotFather and put the line TELEGRAM_BOT_TOKEN=<token> in that file "
               f"(mode 0600).", file=sys.stderr)
         return 1

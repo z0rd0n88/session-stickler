@@ -8,6 +8,7 @@ Test controls:
   POST /_test/message {"chat_id", "text", "reply_to"?, "from_id"?}        -> {"update_id"}
   POST /_test/fail    {"method", "status", "retry_after"?, "times"?}  the next <times> (default 1; -1 for
                       every call; 0 clears) calls to <method> are recorded, then refused with <status>
+                      (status 0: the reply is cut off mid-body)
   GET  /_test/calls   -> [{"method", "params", "at"}]
 Usage: fake-telegram <port-file>
 """
@@ -87,6 +88,13 @@ class Handler(BaseHTTPRequestHandler):
                 fail[1] -= 1
                 if fail[1] == 0:
                     del fail_next[method]
+        if fail and fail[0] == 0:  # status 0: a truncated reply (http.client.IncompleteRead)
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b'{"ok": tr')
+            self.close_connection = True
+            return
         if fail:
             body = {"ok": False, "error_code": fail[0], "description": f"test failure {fail[0]}"}
             if fail[2] is not None:

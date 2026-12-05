@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -47,8 +48,11 @@ def load_config() -> dict | None:
         return None
     if read_token(cfg) is None:
         return None
-    cfg["wait_minutes"] = min(45, max(1, int(cfg.get("wait_minutes", 30))))
-    delay = min(120, max(0, int(cfg.get("card_delay_seconds", 30))))
+    try:
+        cfg["wait_minutes"] = min(45, max(1, int(cfg.get("wait_minutes", 30))))
+        delay = min(120, max(0, int(cfg.get("card_delay_seconds", 30))))
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's 1e999 or Infinity
+        return None
     if delay >= wait_seconds(cfg):
         delay = wait_seconds(cfg) // 2
     cfg["card_delay_seconds"] = delay
@@ -73,9 +77,11 @@ def read_token(config: dict) -> str | None:
         return None
     for line in lines:
         key, sep, value = line.partition("=")
-        if sep and key.strip() == "TELEGRAM_BOT_TOKEN":
+        key = key.strip().removeprefix("export ").strip()
+        if sep and key == "TELEGRAM_BOT_TOKEN":
             value = value.strip().strip("'\"").strip()
-            return value or None
+            # anything else (a comment, a space) would land in the URL, and urllib's error quotes it
+            return value if re.fullmatch(r"\d+:[A-Za-z0-9_-]+", value) else None
     return None
 
 
@@ -89,7 +95,10 @@ def sig_ok(token: str, request_id: str, values: list, sig) -> bool:
 
 
 def ensure_dir(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for p in reversed([path, *path.parents]):  # every level it creates is 0700, not just the last
+        if not p.exists():
+            p.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(p, 0o700)
     os.chmod(path, 0o700)
 
 

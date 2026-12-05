@@ -368,9 +368,10 @@ until_t 30 eval '! hook_running' && until_t 50 eval 'test "$(last_edit $base)" =
 echo "AC-3.2 the session ends"
 start_hook "$WORK/o32"; base=$(ncalls)
 kill -TERM "$HOOK"
-until_t 30 eval '! hook_running'
-until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && [ ! -s "$WORK/o32" ] \
-  && ok "SIGTERM: card ends in Session ended" || bad "SIGTERM: $(last_edit "$base")"
+until_t 30 eval '! hook_running' || kill -KILL "$HOOK"
+wait "$HOOK"; st=$?  # 0 only through the hook's own handler; without it SIGTERM gives 143
+until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && [ ! -s "$WORK/o32" ] && [ "$st" = 0 ] \
+  && ok "SIGTERM: the hook's handler closes it, card ends in Session ended" || bad "SIGTERM: exit $st, $(last_edit "$base")"
 start_hook "$WORK/o32b"; base=$(ncalls)
 kill -KILL "$HOOK"; wait "$HOOK" 2>/dev/null
 until_t 50 eval 'test "$(last_edit $base)" = "Session ended"' && ok "SIGKILL: the broker ends the card within 5 s" || bad "SIGKILL: $(last_edit "$base")"
@@ -445,6 +446,31 @@ until_t 50 eval 'grep -lq "\"error\": \"" "$CARDS_STATE_DIR"/sent/r-*.json 2>/de
 grep -q 'sendMessage: 400' "$CARDS_STATE_DIR/broker.log" && ok "broker.log names the error" || bad "broker.log: $(tail -3 "$CARDS_STATE_DIR/broker.log")"
 until_t 60 eval '! kill -0 $H 2>/dev/null'
 [ "$(send_times "$base" | wc -w)" = 1 ] && ! grep -q allow "$WORK/o34c" && ok "400 on send: one sendMessage, no allow" || bad "400: sends $(send_times "$base")"
+until_t 100 eval 'test -z "$(latest_request)"'
+post /_test/fail '{"method": "sendMessage", "status": 0}' >/dev/null
+base=$(ncalls); CARDS_WAIT_SECONDS=4 "$CLI" hook <"$EVENT" >"$WORK/o34d" & H=$!
+until_t 60 eval '! kill -0 $H 2>/dev/null'
+[ "$(send_times "$base" | wc -w)" = 2 ] && grep -q 'sendMessage: 0 IncompleteRead' "$CARDS_STATE_DIR/broker.log" \
+  && ok "a cut-off send reply: logged as a network error, retried once, not re-sent every pass" || bad "cut-off send: sends $(send_times "$base")"
+post /_test/fail '{"method": "getUpdates", "status": 0}' >/dev/null
+start_hook "$WORK/o34e"; tap "$RID:0:1" "$CHAT" "$MID"
+until_t 100 eval '! hook_running' && grep -q '"Which color?": "Blue"' "$WORK/o34e" \
+  && ok "a cut-off getUpdates reply: the inbox keeps going and the tap arrives" || bad "cut-off getUpdates: $(cat "$WORK/o34e")"
+until_t 100 broker_idle
+head -c 1100000 /dev/zero | tr '\0' x >>"$CARDS_STATE_DIR/broker.log"  # over the 1 MB trim size
+start_hook "$WORK/o34f"; BP=$(cat "$CARDS_STATE_DIR/broker.lock")
+[ "$(readlink "/proc/$BP/fd/1" 2>/dev/null)" = "$CARDS_STATE_DIR/broker.log" ] \
+  && [ "$(stat -c %s "$CARDS_STATE_DIR/broker.log")" -le 1100000 ] \
+  && ok "a trimmed broker.log is still the file the broker writes to" || bad "broker fd 1: $(readlink "/proc/$BP/fd/1")"
+tap "$RID:0:1" "$CHAT" "$MID"; until_t 100 eval '! hook_running'
+cp "$WORK/token.env" "$WORK/token.env.good"
+printf 'TELEGRAM_BOT_TOKEN=%s # my bot\n' "$TOKEN" >"$WORK/token.env"
+until_t 100 eval 'test -z "$(latest_request)"'
+"$CLI" hook <"$EVENT" >"$WORK/o34g" 2>&1; st=$?
+[ "$st" = 0 ] && [ ! -s "$WORK/o34g" ] && [ -z "$(latest_request)" ] \
+  && ! grep -rqF "${TOKEN#*:}" "$CARDS_STATE_DIR"/*.log \
+  && ok "a token line with a comment: silent no-op, the token is in no log" || bad "bad token line: exit $st, $(cat "$WORK/o34g")"
+mv "$WORK/token.env.good" "$WORK/token.env"
 
 echo "AC-3.5 pacing"
 until_t 100 eval 'test -z "$(latest_request)"'

@@ -5,6 +5,7 @@ Inbox thread: long-polls getUpdates and turns taps into signed answer files.
 It exits once no request has been pending for CARDS_IDLE_SECONDS.
 """
 import fcntl
+import http.client
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ import cards_store as store  # noqa: E402
 
 SEND_GAP = 1.05  # NFR-3: at most one message per 1.05 s
 MAX_BACKOFF = 30
+CLOSE_RETRY_SECONDS = 600  # how long a close is retried while Telegram is down
 
 
 def refused(e: "TelegramError") -> bool:
@@ -35,19 +37,25 @@ def api(token: str, method: str, params: dict, timeout: float = 35) -> dict:
     req = urllib.request.Request(f"{store.api_base()}/bot{token}/{method}",
                                  data=json.dumps(params).encode(),
                                  headers={"Content-Type": "application/json"})
+    code = 0
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read())
     except urllib.error.HTTPError as e:
+        code = e.code
         try:
             body = json.loads(e.read())
-        except ValueError:
-            raise TelegramError(e.code, e.reason) from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        except (ValueError, OSError, http.client.HTTPException):
+            raise TelegramError(e.code, str(e.reason)) from None
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         raise TelegramError(0, type(e).__name__) from None  # never str(e): it can hold the URL
+    if not isinstance(body, dict):
+        raise TelegramError(code, "malformed reply")
     if not body.get("ok"):
-        raise TelegramError(body.get("error_code", 0), body.get("description", ""),
+        raise TelegramError(body.get("error_code", code), body.get("description", ""),
                             (body.get("parameters") or {}).get("retry_after"))
+    if "result" not in body:
+        raise TelegramError(0, "malformed reply")
     return body["result"]
 
 
@@ -95,39 +103,48 @@ class Broker:
             return (store.path("requests", f"{rid}.json").exists()
                     and not store.path("closed", f"{rid}.json").exists())
 
-        for i, card in enumerate(req["cards"]):
-            time.sleep(max(0.0, self.last_send + SEND_GAP - time.monotonic()))
-            try:
-                msg = self.call("sendMessage", {"chat_id": self.chat_id, "text": card["text"],
-                                                "reply_markup": {"inline_keyboard": keyboard(rid, i, card)}},
-                                needed=still_open)
-            except TelegramError as e:
-                self.last_send = time.monotonic()
-                if refused(e):
-                    sent["error"] = str(e)  # FR-33: not sent again; the request runs to its deadline
-                break  # else closed while Telegram was down: record what was sent, so it is closed too
-            self.last_send = time.monotonic()
-            sent["message_ids"].append(msg["message_id"])
-        store.write_json(store.path("sent", f"{rid}.json"), sent)
+        try:
+            for i, card in enumerate(req["cards"]):
+                time.sleep(max(0.0, self.last_send + SEND_GAP - time.monotonic()))
+                try:
+                    msg = self.call("sendMessage", {"chat_id": self.chat_id, "text": card["text"],
+                                                    "reply_markup": {"inline_keyboard": keyboard(rid, i, card)}},
+                                    needed=still_open)
+                except TelegramError as e:
+                    if refused(e):
+                        sent["error"] = str(e)  # FR-33: not sent again; the request runs to its deadline
+                    break  # else closed while Telegram was down: record what was sent, so it is closed too
+                finally:
+                    self.last_send = time.monotonic()
+                sent["message_ids"].append(msg["message_id"])
+        finally:  # whatever happens, never send this request's cards twice
+            store.write_json(store.path("sent", f"{rid}.json"), sent)
 
     def outcome(self, rid: str, req: dict, reason: str, i: int) -> str:
         if reason == "phone":
             ans = store.read_json(store.path("answers", f"{rid}.json")) or {}
             value = (ans.get("values") or [""] * (i + 1))[i]
             value = ", ".join(value) if isinstance(value, list) else str(value)
-            return "Answered: " + (value if len(value) <= 200 else value[:200] + "…")
+            cut = value[:200]  # Telegram counts UTF-16 units; the card leaves room for 200 of them
+            while len(cut.encode("utf-16-le")) > 400:
+                cut = cut[:-1]
+            return "Answered: " + (cut if cut == value else cut + "…")
         if reason == "timeout":
             return f"No answer after {self.config['wait_minutes']} min."
-        return {"desk": "Answered at the desk", "session-ended": "Session ended"}.get(reason, reason)
+        return {"desk": "Answered at the desk", "session-ended": "Session ended",
+                "error": "Closed: the hook failed; answer at the desk"}.get(reason, reason)
 
-    def close_card(self, mid: int, text: str) -> None:
+    def close_card(self, mid: int, text: str) -> bool:
+        """False when Telegram is down, so the close is tried again on a later pass."""
         params = {"chat_id": self.chat_id, "message_id": mid, "text": text,
                   "reply_markup": {"inline_keyboard": []}}
         try:
             self.call("editMessageText", params)
         except TelegramError as e:
+            if not refused(e):
+                return False
             if e.error_code != 400:
-                return  # Telegram down and nothing else open: the buttons stay, a tap gets "closed"
+                return True  # 401/403: refused for good, so retrying cannot help
             # a refused edit must not leave live buttons on a closed card; tried once, since a card
             # the user deleted refuses this too and the request must still close
             try:
@@ -135,12 +152,22 @@ class Broker:
                                                            "reply_markup": {"inline_keyboard": []}})
             except TelegramError as e2:
                 log(f"editMessageReplyMarkup: {e2}")
+        return True
 
     def close_cards(self, rid: str, req: dict, reason: str) -> None:
-        sent = store.read_json(store.path("sent", f"{rid}.json")) or {}
+        sent_path = store.path("sent", f"{rid}.json")
+        sent = store.read_json(sent_path) or {}
+        done = sent.setdefault("closed_ids", [])
         for i, mid in enumerate(sent.get("message_ids", [])):
-            self.close_card(mid, req["cards"][i]["text"] + "\n\n" + self.outcome(rid, req, reason, i))
-        for d in ("closed", "answers", "sent", "requests"):
+            if mid in done:
+                continue
+            if self.close_card(mid, req["cards"][i]["text"] + "\n\n" + self.outcome(rid, req, reason, i)):
+                done.append(mid)
+            elif time.time() - store.path("closed", f"{rid}.json").stat().st_mtime < CLOSE_RETRY_SECONDS:
+                store.write_json(sent_path, sent)  # Telegram down: keep the files, retry next pass
+                return
+            # past the bound: give up; the buttons stay, and a tap on them gets "This card is closed."
+        for d in ("requests", "closed", "answers", "sent"):  # requests/ first: it is what marks a request
             store.path(d, f"{rid}.json").unlink(missing_ok=True)
 
     def outbox_pass(self) -> bool:
@@ -151,9 +178,13 @@ class Broker:
             req = store.read_json(f)
             if req is None:
                 continue
-            closed = store.read_json(store.path("closed", f"{rid}.json"))
+            closed_path = store.path("closed", f"{rid}.json")
+            closed = store.read_json(closed_path)
             if closed is None and not store.alive(req.get("hook_pid"), req.get("hook_start")):
-                closed = {"reason": "session-ended"}
+                # re-read: the hook may have closed it just before it exited
+                closed = store.read_json(closed_path) or {"reason": "session-ended"}
+                if not closed_path.exists():  # the hook is gone, so the broker writes it; any_open() then
+                    store.write_json(closed_path, closed)  # stops counting this request (FR-25)
             with self.lock:
                 if closed is not None:
                     self.close_cards(rid, req, closed["reason"])
@@ -214,7 +245,10 @@ class Broker:
             else:
                 sent["values"][i] = next(b["value"] for b in card["buttons"] if b["key"] == key)
             self.record(rid, req, sent)
-            self.call("answerCallbackQuery", {"callback_query_id": cq["id"]})
+            try:  # best effort: a query too old to answer must not stop the redraw
+                self.call("answerCallbackQuery", {"callback_query_id": cq["id"]})
+            except TelegramError:
+                pass  # call() has logged it
             if card["mode"] == "multi" and key != "done":
                 self.call("editMessageReplyMarkup", {
                     "chat_id": self.chat_id, "message_id": sent["message_ids"][i],
@@ -264,6 +298,8 @@ class Broker:
             try:
                 updates = api(self.token, "getUpdates", {
                     "offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]}, 35)
+                if not isinstance(updates, list):
+                    raise TelegramError(0, "malformed reply")
                 delay = 1
             except TelegramError as e:
                 log(f"getUpdates: {e}")
@@ -272,6 +308,11 @@ class Broker:
                 else:  # until the broker goes idle
                     self.stop.wait(delay)
                     delay = min(delay * 2, MAX_BACKOFF)
+                continue
+            except Exception as e:  # anything else: back off the same way, never let the thread die
+                log(f"getUpdates: {type(e).__name__}")
+                self.stop.wait(delay)
+                delay = min(delay * 2, MAX_BACKOFF)
                 continue
             try:
                 for upd in updates:
@@ -284,7 +325,7 @@ class Broker:
                     except Exception as e:
                         log(f"update {upd.get('update_id')}: {type(e).__name__}: {e}")
                     offset = max(offset, int(upd.get("update_id", -1)) + 1)
-                write_text(offset_file, str(offset))
+                    write_text(offset_file, str(offset))  # per update: a restart must not replay a tick
                 store.write_json(store.path("polled.json"), {"at": time.time()})
             except Exception as e:  # never let the inbox thread die quietly
                 log(f"inbox: {type(e).__name__}: {e}")
@@ -309,10 +350,16 @@ def write_text(path, text: str) -> None:
 
 
 def trim_log(path, keep: int = 1 << 20) -> None:
+    """Keep the last `keep` bytes, in place: the broker's own stdout and stderr are already open on
+    broker.log, and replacing the file would send this run's log to a deleted inode."""
     try:
-        if path.stat().st_size > keep:
-            data = path.read_bytes()[-keep:]
-            write_text(path, data.decode(errors="replace"))
+        with open(path, "r+b") as f:
+            if os.fstat(f.fileno()).st_size > keep:
+                f.seek(-keep, os.SEEK_END)
+                data = f.read()
+                f.seek(0)
+                f.write(data)
+                f.truncate()
     except OSError:
         pass
 
