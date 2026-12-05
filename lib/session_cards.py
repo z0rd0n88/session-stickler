@@ -1,7 +1,8 @@
 """session-cards: hook handlers and CLI for phone decision cards.
 
-Phase 1 (tracer bullet): a PermissionRequest for AskUserQuestion with one single-select question
-becomes one Telegram card, and one tap answers it. Everything else exits 0 with no output.
+Phases 1-2: a PermissionRequest for AskUserQuestion (one to four questions, single or multi-select)
+becomes one Telegram card per question; taps or typed replies answer it. Everything else exits 0
+with no output.
 """
 import fcntl
 import json
@@ -98,36 +99,54 @@ def cut(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-def question_card(label: str, q: dict) -> dict:
+def u16(text: str) -> int:
+    """Length in UTF-16 code units: the larger count, since the Bot API does not name its unit."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def question_card(first_line: str, q: dict) -> dict:
+    multi = bool(q.get("multiSelect"))
     head = f"{q['header']}: " if q.get("header") else ""
-    lines = [f"Question · {label}", head + cut(q["question"], 3000), ""]
-    buttons = []
+    body, buttons = [""], []
     for i, opt in enumerate(q["options"]):
         desc = f" - {cut(opt['description'], 200)}" if opt.get("description") else ""
-        lines.append(f"{i + 1}. {cut(opt['label'], 100)}{desc}")
+        body.append(f"{i + 1}. {cut(opt['label'], 100)}{desc}")
         buttons.append({"key": str(i), "text": cut(opt["label"], 39), "value": opt["label"]})
-    lines += ["", "Tap a button, or reply to this message with your own answer."]
-    return {"text": "\n".join(lines), "mode": "choice", "accepts_text": True, "buttons": buttons}
+    body += ["", "Tick options and tap Done, or reply to this message with your own answer." if multi
+             else "Tap a button, or reply to this message with your own answer."]
+    rest = "\n".join(body)
+    limit = 3000
+    while True:  # FR-24: cut the question further until the card fits in 3800, leaving room to close
+        text = f"{first_line}\n{head}{cut(q['question'], limit)}\n{rest}"
+        if u16(text) <= 3800 or limit == 0:
+            break
+        limit = max(0, limit - (u16(text) - 3800))
+    return {"text": text, "mode": "multi" if multi else "choice", "accepts_text": True, "buttons": buttons}
+
+
+def build_question_cards(tool_input: dict, label: str, kind: str) -> list[dict]:
+    """One card per question; `kind` (question or review) sets the first line."""
+    return [question_card(f"{kind.capitalize()} · {label}", q) for q in tool_input["questions"]]
 
 
 def handle_permission_request(ev: dict, config: dict) -> dict | None:
     tool_input = ev.get("tool_input") or {}
     questions = tool_input.get("questions") or []
-    if (ev.get("tool_name") != "AskUserQuestion" or len(questions) != 1
-            or questions[0].get("multiSelect") or not questions[0].get("options")):
-        return None  # ponytail: Phase 1 handles one single-select question only
+    if (ev.get("tool_name") != "AskUserQuestion" or not 1 <= len(questions) <= 4
+            or not all(q.get("options") for q in questions)):
+        return None  # ponytail: permission cards arrive in Phase 4
 
     started = time.time()
     token = store.read_token(config)
     engine_pid, engine_start = engine_process()
     rid = store.new_id("r")
     session_id = str(ev.get("session_id") or "")
+    label = os.path.basename(str(ev.get("cwd") or "").rstrip("/")) or "?"
     store.write_json(store.path("requests", f"{rid}.json"), {
         "id": rid, "kind": "question", "session_id": session_id, "mode_key": session_id,
-        "label": os.path.basename(str(ev.get("cwd") or "").rstrip("/")) or "?",
-        "created": started, "deadline": started + store.wait_seconds(config),
+        "label": label, "created": started, "deadline": started + store.wait_seconds(config),
         "hook_pid": os.getpid(), "hook_start": store.proc_start(os.getpid()),
-        "cards": [question_card(os.path.basename(str(ev.get("cwd") or "").rstrip("/")) or "?", questions[0])],
+        "cards": build_question_cards(tool_input, label, "question"),
     })
 
     def close(reason: str) -> None:
@@ -147,9 +166,11 @@ def handle_permission_request(ev: dict, config: dict) -> dict | None:
         while True:
             ans = store.read_json(answer_file)
             if ans is not None:
-                if store.sig_ok(token, rid, ans.get("values"), ans.get("sig")) and len(ans["values"]) == 1:
+                if (store.sig_ok(token, rid, ans.get("values"), ans.get("sig"))
+                        and len(ans["values"]) == len(questions)):
                     close("phone")
-                    answers = {questions[0]["question"]: ans["values"][0]}
+                    answers = {q["question"]: ", ".join(v) if isinstance(v, list) else v  # V-18
+                               for q, v in zip(questions, ans["values"])}
                     return {"behavior": "allow", "updatedInput": {**tool_input, "answers": answers}}
                 st = answer_file.stat()
                 if rejected != (st.st_mtime_ns, st.st_size):

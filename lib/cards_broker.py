@@ -73,10 +73,8 @@ class Broker:
                 "ticks": [[] for _ in req["cards"]], "error": None}
         for i, card in enumerate(req["cards"]):
             time.sleep(max(0.0, self.last_send + SEND_GAP - time.monotonic()))
-            keyboard = [[{"text": b["text"], "callback_data": f"{rid}:{i}:{b['key']}"}]
-                        for b in card["buttons"]]
             msg = self.call("sendMessage", {"chat_id": self.chat_id, "text": card["text"],
-                                            "reply_markup": {"inline_keyboard": keyboard}})
+                                            "reply_markup": {"inline_keyboard": keyboard(rid, i, card)}})
             self.last_send = time.monotonic()
             sent["message_ids"].append(msg["message_id"])
         store.write_json(store.path("sent", f"{rid}.json"), sent)
@@ -84,18 +82,31 @@ class Broker:
     def outcome(self, rid: str, req: dict, reason: str, i: int) -> str:
         if reason == "phone":
             ans = store.read_json(store.path("answers", f"{rid}.json")) or {}
-            value = str((ans.get("values") or [""] * (i + 1))[i])
+            value = (ans.get("values") or [""] * (i + 1))[i]
+            value = ", ".join(value) if isinstance(value, list) else str(value)
             return "Answered: " + (value if len(value) <= 200 else value[:200] + "…")
         if reason == "timeout":
             return f"No answer after {self.config['wait_minutes']} min."
         return {"desk": "Answered at the desk", "session-ended": "Session ended"}.get(reason, reason)
 
+    def close_card(self, mid: int, text: str) -> None:
+        params = {"chat_id": self.chat_id, "message_id": mid, "text": text,
+                  "reply_markup": {"inline_keyboard": []}}
+        try:
+            api(self.token, "editMessageText", params)
+        except TelegramError as e:
+            log(f"editMessageText: {e}")
+            if e.error_code != 400:
+                self.call("editMessageText", params)
+                return
+            # a refused edit must not leave live buttons on a closed card
+            self.call("editMessageReplyMarkup", {"chat_id": self.chat_id, "message_id": mid,
+                                                 "reply_markup": {"inline_keyboard": []}})
+
     def close_cards(self, rid: str, req: dict, reason: str) -> None:
         sent = store.read_json(store.path("sent", f"{rid}.json")) or {}
         for i, mid in enumerate(sent.get("message_ids", [])):
-            text = req["cards"][i]["text"] + "\n\n" + self.outcome(rid, req, reason, i)
-            self.call("editMessageText", {"chat_id": self.chat_id, "message_id": mid, "text": text,
-                                          "reply_markup": {"inline_keyboard": []}})
+            self.close_card(mid, req["cards"][i]["text"] + "\n\n" + self.outcome(rid, req, reason, i))
         for d in ("closed", "answers", "sent", "requests"):
             store.path(d, f"{rid}.json").unlink(missing_ok=True)
 
@@ -133,6 +144,15 @@ class Broker:
             self.stop.wait(0.5)
 
     # --- inbox ---------------------------------------------------------------------------
+    def record(self, rid: str, req: dict, sent: dict) -> None:
+        """Save progress; once every card has a value, write the signed answer. Caller holds the lock."""
+        store.write_json(store.path("sent", f"{rid}.json"), sent)
+        store.write_json(store.path("sessions", req["mode_key"], "attended.json"), {"at": time.time()})
+        if all(v is not None for v in sent["values"]):
+            store.write_json(store.path("answers", f"{rid}.json"), {
+                "values": sent["values"], "at": time.time(),
+                "sig": store.sign(self.token, rid, sent["values"])})
+
     def handle_tap(self, cq: dict) -> None:
         rid, _, rest = cq.get("data", "").partition(":")
         idx, _, key = rest.partition(":")
@@ -142,25 +162,63 @@ class Broker:
             open_ = (req is not None and sent is not None and idx.isdigit() and int(idx) < len(req["cards"])
                      and not store.path("closed", f"{rid}.json").exists()
                      and not (cq.get("message") or {}).get("date") == 0)
-            button = next((b for b in req["cards"][int(idx)]["buttons"] if b["key"] == key), None) if open_ else None
-            if button is None:
+            card = req["cards"][int(idx)] if open_ else None
+            keys = [b["key"] for b in card["buttons"]] + (["done"] if card["mode"] == "multi" else []) if card else []
+            if key not in keys:
                 self.call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "This card is closed."})
                 return
-            sent["values"][int(idx)] = button["value"]
-            store.write_json(store.path("sent", f"{rid}.json"), sent)
-            store.write_json(store.path("sessions", req["mode_key"], "attended.json"), {"at": time.time()})
+            i = int(idx)
+            if card["mode"] == "multi":
+                ticks = sent["ticks"][i]
+                if key == "done":
+                    if not ticks:
+                        self.call("answerCallbackQuery", {"callback_query_id": cq["id"],
+                                                          "text": "Tick at least one option, or reply with text."})
+                        return
+                    sent["values"][i] = [b["value"] for b in card["buttons"] if b["key"] in ticks]  # option order
+                else:
+                    ticks.remove(key) if key in ticks else ticks.append(key)
+            else:
+                sent["values"][i] = next(b["value"] for b in card["buttons"] if b["key"] == key)
+            self.record(rid, req, sent)
             self.call("answerCallbackQuery", {"callback_query_id": cq["id"]})
-            if all(v is not None for v in sent["values"]):
-                store.write_json(store.path("answers", f"{rid}.json"), {
-                    "values": sent["values"], "at": time.time(),
-                    "sig": store.sign(self.token, rid, sent["values"])})
+            if card["mode"] == "multi" and key != "done":
+                self.call("editMessageReplyMarkup", {
+                    "chat_id": self.chat_id, "message_id": sent["message_ids"][i],
+                    "reply_markup": {"inline_keyboard": keyboard(rid, i, card, sent["ticks"][i])}})
+
+    def open_card(self, message_id: int) -> tuple | None:
+        """(rid, req, sent, card index) of the open card sent as `message_id`."""
+        for f in store.path("sent").glob("r-*.json"):
+            sent = store.read_json(f)
+            if sent and message_id in sent["message_ids"] and not store.path("closed", f.name).exists():
+                req = store.read_json(store.path("requests", f.name))
+                if req:
+                    return f.stem, req, sent, sent["message_ids"].index(message_id)
+        return None
+
+    def handle_message(self, msg: dict) -> None:
+        target = (msg.get("reply_to_message") or {}).get("message_id")
+        with self.lock:
+            found = self.open_card(target) if target and msg.get("text") else None
+            if found and found[1]["cards"][found[3]].get("accepts_text"):
+                rid, req, sent, i = found
+                sent["values"][i] = msg["text"]
+                self.record(rid, req, sent)
+                return
+            self.call("sendMessage", {"chat_id": self.chat_id, "text": "Reply to a card to answer it."})
 
     def from_owner(self, upd: dict) -> dict | None:
+        """The update's tap or message when it comes from the configured chat and sender, else None."""
         cq = upd.get("callback_query")
         if cq:
             chat = ((cq.get("message") or {}).get("chat") or {}).get("id")
             return cq if (cq.get("from") or {}).get("id") == self.chat_id == chat else None
-        return None  # ponytail: text messages are ignored until Phase 2 adds typed replies
+        msg = upd.get("message")
+        if msg:
+            chat = (msg.get("chat") or {}).get("id")
+            return msg if (msg.get("from") or {}).get("id") == self.chat_id == chat else None
+        return None
 
     def inbox(self) -> None:
         offset_file = store.path("offset")
@@ -179,9 +237,11 @@ class Broker:
             try:
                 for upd in updates:
                     try:
-                        cq = self.from_owner(upd)
-                        if cq:
-                            self.handle_tap(cq)
+                        item = self.from_owner(upd)
+                        if item and "callback_query" in upd:
+                            self.handle_tap(item)
+                        elif item:
+                            self.handle_message(item)
                     except Exception as e:
                         log(f"update {upd.get('update_id')}: {type(e).__name__}: {e}")
                     offset = max(offset, int(upd.get("update_id", -1)) + 1)
@@ -190,6 +250,15 @@ class Broker:
             except Exception as e:  # never let the inbox thread die quietly
                 log(f"inbox: {type(e).__name__}: {e}")
                 self.stop.wait(RETRY_DELAY)
+
+
+def keyboard(rid: str, i: int, card: dict, ticks: list | tuple = ()) -> list:
+    """Card i's inline keyboard: one button per row; a multi card shows ☐/☑ and a Done row."""
+    data = f"{rid}:{i}:"
+    if card["mode"] != "multi":
+        return [[{"text": b["text"], "callback_data": data + b["key"]}] for b in card["buttons"]]
+    return ([[{"text": ("☑ " if b["key"] in ticks else "☐ ") + b["text"], "callback_data": data + b["key"]}]
+             for b in card["buttons"]] + [[{"text": "Done", "callback_data": data + "done"}]])
 
 
 def write_text(path, text: str) -> None:

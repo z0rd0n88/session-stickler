@@ -59,7 +59,7 @@ start_hook() {
   MID=$(msg_id "$RID")
 }
 # msg_n <rid> <n>: message id of card n
-msg_n() { py 'import json,sys; print(json.load(open(sys.argv[1]))["message_ids"][int(sys.argv[2])])' "$CARDS_STATE_DIR/sent/$1.json"; }
+msg_n() { py 'import json,sys; print(json.load(open(sys.argv[1]))["message_ids"][int(sys.argv[2])])' "$CARDS_STATE_DIR/sent/$1.json" "$2"; }
 ncalls() { calls | py 'import json,sys; print(len(json.load(sys.stdin)))'; }
 # calls_since <n>: the fake server's calls after the first n, as JSON
 calls_since() { calls | py 'import json,sys; print(json.dumps(json.load(sys.stdin)[int(sys.argv[1]):]))' "$1"; }
