@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Fake Telegram Bot API for tests/cards-smoke.sh. Listens on 127.0.0.1, writes its port to <port-file>.
 
-Bot API: /bot<token>/{getMe,sendMessage,getUpdates,answerCallbackQuery,editMessageText}.
+Bot API: /bot<token>/{getMe,sendMessage,getUpdates,answerCallbackQuery,editMessageText,
+editMessageReplyMarkup}.
 Test controls:
   POST /_test/tap     {"chat_id", "message_id", "data", "from_id"?}       -> {"update_id"}
   POST /_test/message {"chat_id", "text", "reply_to"?, "from_id"?}        -> {"update_id"}
+  POST /_test/fail    {"method", "code"}  the next call to <method> is recorded, then refused with <code>
   GET  /_test/calls   -> [{"method", "params", "at"}]
 Usage: fake-telegram <port-file>
 """
@@ -19,6 +21,7 @@ lock = threading.Condition()
 updates: list[dict] = []
 calls: list[dict] = []
 next_message_id = [100]
+fail_next: dict[str, int] = {}  # method -> HTTP code for its next call
 
 
 def add_update(kind: str, body: dict) -> int:
@@ -66,10 +69,17 @@ class Handler(BaseHTTPRequestHandler):
             if params.get("reply_to"):
                 msg["reply_to_message"] = {"message_id": params["reply_to"]}
             return self.reply({"update_id": add_update("message", msg)})
+        if self.path == "/_test/fail":
+            with lock:
+                fail_next[params["method"]] = int(params["code"])
+            return self.reply({"ok": True})
 
         method = self.path.rsplit("/", 1)[-1]
         with lock:
             calls.append({"method": method, "params": params, "at": time.time()})
+            code = fail_next.pop(method, None)
+        if code:
+            return self.reply({"ok": False, "error_code": code, "description": "Bad Request: test failure"}, code)
         if method == "getMe":
             return self.reply({"ok": True, "result": {"id": 1, "is_bot": True, "username": "fake_bot"}})
         if method == "sendMessage":

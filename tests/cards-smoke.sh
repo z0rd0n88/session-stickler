@@ -47,15 +47,37 @@ py 'import json,sys; json.dump({"hook_event_name": "PermissionRequest", "session
   "header": "Color", "multiSelect": False, "options": [{"label": "Red", "description": "warm"},
   {"label": "Blue", "description": "cool"}]}]}}, open(sys.argv[1], "w"))' "$EVENT"
 
-# start a hook while no other request is open: sets HOOK (pid), RID (request id), MID (message id)
+# start_hook <out> [event]: waits until no request is open, starts a hook on the event (default
+# $EVENT); sets HOOK (pid), RID (request id), MID (first card's message id)
 start_hook() {
-  "$CLI" hook <"$EVENT" >"$1" 2>"$1.err" &
+  until_t 100 eval 'test -z "$(latest_request)"'
+  "$CLI" hook <"${2:-$EVENT}" >"$1" 2>"$1.err" &
   HOOK=$!
   until_t 50 eval 'test -n "$(latest_request)"' || { RID=""; MID=""; return 1; }
   RID=$(latest_request)
-  until_t 50 eval 'test -n "$(msg_id "$RID")"'
+  until_t 100 eval 'test -n "$(msg_id "$RID")"'
   MID=$(msg_id "$RID")
 }
+# msg_n <rid> <n>: message id of card n
+msg_n() { py 'import json,sys; print(json.load(open(sys.argv[1]))["message_ids"][int(sys.argv[2])])' "$CARDS_STATE_DIR/sent/$1.json"; }
+ncalls() { calls | py 'import json,sys; print(len(json.load(sys.stdin)))'; }
+# calls_since <n>: the fake server's calls after the first n, as JSON
+calls_since() { calls | py 'import json,sys; print(json.dumps(json.load(sys.stdin)[int(sys.argv[1]):]))' "$1"; }
+# reply <text> [reply_to]: a text message from the configured chat
+reply() { post /_test/message "$(py 'import json,sys
+m = {"chat_id": int(sys.argv[1]), "text": sys.argv[2]}
+if len(sys.argv) > 3: m["reply_to"] = int(sys.argv[3])
+print(json.dumps(m))' "$CHAT" "$@")" >/dev/null; }
+# mk_event <file> <tool_input as a Python expression; Q(text, labels, multi=False, desc="") builds a question>
+mk_event() { py 'import json,sys
+def Q(text, labels, multi=False, desc=""):
+    return {"question": text, "header": "H", "multiSelect": multi,
+            "options": [{"label": l, "description": desc} for l in labels]}
+json.dump({"hook_event_name": "PermissionRequest", "session_id": "sess-2",
+  "transcript_path": "/home/someone/.claude/projects/secret-transcript.jsonl",
+  "cwd": "/home/someone/private-folder/proj", "permission_mode": "default",
+  "tool_name": "AskUserQuestion", "tool_input": eval(sys.argv[2])}, open(sys.argv[1], "w"))' "$1" "$2"; }
+answers_of() { py 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1]).read())["hookSpecificOutput"]["decision"]["updatedInput"]["answers"], sort_keys=True))' "$1" 2>/dev/null; }
 hook_running() { kill -0 "$HOOK" 2>/dev/null; }
 
 # --- fake server + config ----------------------------------------------------------------------
@@ -169,7 +191,107 @@ until_t 100 eval '! kill -0 $SPID 2>/dev/null'; wait "$SPID"
 py 'import json,sys; c = json.load(open(sys.argv[1])); assert c["chat_id"] == 5555 and c["wait_minutes"] == 10, c' "$SETUP_CFG" \
   && ok "second run: chat_id 5555, wait_minutes kept at 10" || bad "second run: $(cat "$SETUP_CFG")"
 
-echo "AC-1.6 constraints"
+echo "AC-2.1 two questions: the hook waits for both cards"
+EV21="$WORK/ev21.json"
+mk_event "$EV21" '{"questions": [Q("Which color?", ["Red", "Blue"]), Q("Which size?", ["S", "M", "L"])]}'
+start_hook "$WORK/o21" "$EV21"
+tap "$RID:0:1" "$CHAT" "$(msg_n "$RID" 0)"
+until_t 30 eval 'py "import json,sys; assert json.load(open(sys.argv[1]))[\"values\"] == [\"Blue\", None]" "$CARDS_STATE_DIR/sent/$RID.json" 2>/dev/null' \
+  && ok "sent/<id>.json holds the first card's value" || bad "sent/<id>.json holds the first card's value"
+sleep 3
+hook_running && [ ! -s "$WORK/o21" ] && ok "prints nothing for 3 s with one of two answered" || bad "prints nothing with one of two answered"
+tap "$RID:1:2" "$CHAT" "$(msg_n "$RID" 1)"
+until_t 30 eval '! hook_running'
+[ "$(answers_of "$WORK/o21")" = '{"Which color?": "Blue", "Which size?": "L"}' ] \
+  && ok "allow with both answers" || bad "allow with both answers: $(cat "$WORK/o21")"
+
+echo "AC-2.2 multi-select"
+EV22="$WORK/ev22.json"
+mk_event "$EV22" '{"questions": [Q("Which toppings?", ["A", "B", "C"], multi=True)]}'
+start_hook "$WORK/o22" "$EV22"; base=$(ncalls)
+py 'import json,sys; t = json.load(open(sys.argv[1]))["cards"][0]["text"]
+assert t.splitlines()[-1] == "Tick options and tap Done, or reply to this message with your own answer.", t' \
+  "$CARDS_STATE_DIR/requests/$RID.json" && ok "multi-select card's last line" || bad "multi-select card's last line"
+tap "$RID:0:1" "$CHAT" "$MID"
+until_t 30 eval 'calls_since $base | py "import json,sys
+e = [c for c in json.load(sys.stdin) if c[\"method\"] == \"editMessageReplyMarkup\"]
+assert any(\"☑ B\" in [b[\"text\"] for row in c[\"params\"][\"reply_markup\"][\"inline_keyboard\"] for b in row] for c in e)"' \
+  && ok "keyboard edit shows ☑ B after the first tap" || bad "keyboard edit shows ☑ B: $(calls_since "$base")"
+tap "$RID:0:0" "$CHAT" "$MID"; sleep 0.5
+tap "$RID:0:done" "$CHAT" "$MID"
+until_t 30 eval '! hook_running'
+[ "$(answers_of "$WORK/o22")" = '{"Which toppings?": "A, B"}' ] && ok "answers hold \"A, B\" (option order)" || bad "multi answer: $(cat "$WORK/o22")"
+start_hook "$WORK/o22b" "$EV22"; base=$(ncalls)
+tap "$RID:0:done" "$CHAT" "$MID"
+until_t 30 eval 'calls_since $base | grep -qF "Tick at least one option, or reply with text."' \
+  && hook_running && [ ! -s "$WORK/o22b" ] && ok "Done with nothing ticked is refused" || bad "Done with nothing ticked: $(calls_since "$base")"
+tap "$RID:0:2" "$CHAT" "$MID"; sleep 0.5; tap "$RID:0:done" "$CHAT" "$MID"
+until_t 30 eval '! hook_running'
+
+echo "AC-2.3 typed replies"
+start_hook "$WORK/o23"
+reply "Teal, because the logo is teal" "$MID"
+until_t 30 eval '! hook_running'
+[ "$(answers_of "$WORK/o23")" = '{"Which color?": "Teal, because the logo is teal"}' ] \
+  && ok "a reply is the answer" || bad "a reply is the answer: $(cat "$WORK/o23")"
+LONG=$(py 'print("".join(chr(97 + i % 26) for i in range(1000)))')
+start_hook "$WORK/o23b"; base=$(ncalls)
+reply "$LONG" "$MID"
+until_t 30 eval '! hook_running'
+[ "$(answers_of "$WORK/o23b")" = "{\"Which color?\": \"$LONG\"}" ] && ok "answers hold all 1000 characters" || bad "1000-char answer"
+until_t 50 eval 'calls_since $base | grep -q editMessageText'
+calls_since "$base" | py 'import json,sys
+e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
+assert len(e) == 1 and e[0]["params"]["text"].endswith("Answered: " + sys.argv[1][:200] + "…"), e' "$LONG" \
+  && ok "closing edit holds the first 200 characters and …" || bad "closing edit of a long reply"
+
+echo "AC-2.4 closed cards and stray text"
+until_t 100 eval 'test -z "$(latest_request)"'
+OLD_RID=$RID; base=$(ncalls)
+tap "$OLD_RID:0:0" "$CHAT" "$MID"
+until_t 50 eval 'calls_since $base | grep -qF "This card is closed."' && [ ! -e "$CARDS_STATE_DIR/answers/$OLD_RID.json" ] \
+  && ok "a tap on an answered card: This card is closed." || bad "tap on a closed card: $(calls_since "$base")"
+start_hook "$WORK/o24"; base=$(ncalls)
+reply "just saying hi"
+until_t 50 eval 'calls_since $base | grep -qF "Reply to a card to answer it."' && sleep 1 && hook_running && [ ! -s "$WORK/o24" ] \
+  && ok "text replying to nothing: Reply to a card to answer it." || bad "stray text: $(calls_since "$base")"
+tap "$RID:0:0" "$CHAT" "$MID"; until_t 30 eval '! hook_running'
+
+echo "AC-2.5 Telegram limits"
+EV25="$WORK/ev25.json"
+mk_event "$EV25" '{"questions": [Q(("\U0001F642" + "q" * 9) * 500, [str(i) + "L" * 149 for i in range(4)], desc="d" * 300)]}'
+start_hook "$WORK/o25" "$EV25"; base=$(ncalls)
+calls_since 0 | py 'import json,sys
+s = [c for c in json.load(sys.stdin) if c["method"] == "sendMessage"][-1]["params"]["text"]
+assert len(s.encode("utf-16-le")) // 2 <= 3800, len(s.encode("utf-16-le")) // 2
+assert s.splitlines()[0] == "Question · proj", s.splitlines()[0]' && ok "sent text is at most 3800 UTF-16 units, first line Question · proj" || bad "sent text length"
+post /_test/fail '{"method": "editMessageText", "code": 400}' >/dev/null
+reply "$LONG" "$MID"
+until_t 30 eval '! hook_running'
+until_t 50 eval 'calls_since $base | grep -q editMessageReplyMarkup'
+calls_since "$base" | py 'import json,sys
+c = json.load(sys.stdin)
+e = [x for x in c if x["method"] == "editMessageText"]
+assert len(e) == 1 and len(e[0]["params"]["text"].encode("utf-16-le")) // 2 <= 4096, e
+m = [x for x in c if x["method"] == "editMessageReplyMarkup"]
+assert m and m[-1]["params"]["reply_markup"] == {"inline_keyboard": []} and m[-1]["params"]["message_id"] == int(sys.argv[1]), m' "$MID" \
+  && ok "closing edit at most 4096; on HTTP 400 the buttons are removed" || bad "closing edit / 400 fallback: $(calls_since "$base" | head -c 600)"
+until_t 50 eval '! ls "$CARDS_STATE_DIR"/{requests,sent,answers,closed}/"$RID".json >/dev/null 2>&1' \
+  && ok "request files deleted after the fallback" || bad "request files left after the fallback"
+n=$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMessageText" for c in json.load(sys.stdin)))'); sleep 2
+[ "$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMessageText" for c in json.load(sys.stdin)))')" = "$n" ] \
+  && ok "the refused edit is not repeated" || bad "the refused edit is repeated"
+calls_since 0 | py 'import json,sys
+c = json.load(sys.stdin); raw = json.dumps(c, ensure_ascii=False)
+for x in c:
+    for row in (x["params"].get("reply_markup") or {}).get("inline_keyboard", []):
+        for b in row:
+            assert len(b.get("callback_data", "").encode()) <= 64, b
+assert not any("parse_mode" in x["params"] for x in c)
+assert "secret-transcript" not in raw and "/home/someone/private-folder" not in raw' \
+  && ok "callback_data at most 64 bytes, no parse_mode, no transcript path or full cwd" || bad "limits across all calls"
+
+echo "AC-1.6 / AC-2.6 constraints"
 files=("$ROOT/bin/session-cards" "$ROOT"/lib/cards_*.py "$ROOT/lib/session_cards.py")
 py 'import ast,sys
 bad = []
