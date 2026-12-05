@@ -1,0 +1,21 @@
+[   0.00s] prompt sent
+[   0.66s] system init version=2.1.330 mode=acceptEdits has_AskUserQuestion=True
+[   2.21s] assistant tool_use AskUserQuestion {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Choose red"}, {"label": "Blue", "description": "Choose blue"}]}]}
+[   2.24s] ENGINE -> HOST control_request subtype=can_use_tool tool=AskUserQuestion id=<uuid> keys=['display_name', 'input', 'requires_user_interaction', 'subtype', 'tool_name', 'tool_use_id']
+[   8.28s] ENGINE -> HOST control_cancel_request id=<uuid>
+[   8.31s] tool_result is_error=None "Your questions have been answered: \"Which color?\"=\"Blue\". You can now continue with these answers in mind."
+[   9.18s] assistant text: CHOSEN=Blue
+[  10.53s] result subtype=success text=CHOSEN=Blue
+--- marker exists: False
+--- hook log (seconds since prompt) ---
+[   2.23s] hook pid=633589 start PreToolUse AskUserQuestion input_keys=cwd,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,tool_use_id,transcript_path
+[   2.23s] hook pid=633589 passthrough PreToolUse AskUserQuestion
+[   2.26s] hook pid=633591 start PermissionRequest AskUserQuestion input_keys=cwd,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,transcript_path
+[   8.26s] hook pid=633697 start Notification None input_keys=cwd,hook_event_name,message,notification_type,prompt_id,scratchpad_dir,session_id,transcript_path
+[   8.26s] hook pid=633697 passthrough Notification None
+[   8.28s] hook pid=633591 end PermissionRequest AskUserQuestion output={"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow", "updatedInput": {"questions": [{"question": "Which color?", "header": "Color", "options": [{"label": "Red", "description": "Choose r
+[   8.28s] hook pid=633591 printed PermissionRequest AskUserQuestion
+[   8.31s] hook pid=633699 start PostToolUse AskUserQuestion input_keys=cwd,duration_ms,effort,hook_event_name,permission_mode,prompt_id,scratchpad_dir,session_id,tool_input,tool_name,tool_response,tool_use_id,transcript_path
+[   8.31s] hook pid=633699 passthrough PostToolUse AskUserQuestion
+[  10.52s] hook pid=633762 start Stop None input_keys=background_tasks,cwd,effort,hook_event_name,last_assistant_message,permission_mode,prompt_id,scratchpad_dir,session_crons,session_id,stop_hook_active,transcript_path
+[  10.52s] hook pid=633762 passthrough Stop None
