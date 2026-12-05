@@ -99,9 +99,13 @@ class Broker:
             if e.error_code != 400:
                 self.call("editMessageText", params)
                 return
-            # a refused edit must not leave live buttons on a closed card
-            self.call("editMessageReplyMarkup", {"chat_id": self.chat_id, "message_id": mid,
-                                                 "reply_markup": {"inline_keyboard": []}})
+            # a refused edit must not leave live buttons on a closed card; tried once, since a card
+            # the user deleted refuses this too and the request must still close
+            try:
+                api(self.token, "editMessageReplyMarkup", {"chat_id": self.chat_id, "message_id": mid,
+                                                           "reply_markup": {"inline_keyboard": []}})
+            except TelegramError as e2:
+                log(f"editMessageReplyMarkup: {e2}")
 
     def close_cards(self, rid: str, req: dict, reason: str) -> None:
         sent = store.read_json(store.path("sent", f"{rid}.json")) or {}

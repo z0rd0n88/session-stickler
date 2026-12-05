@@ -245,6 +245,14 @@ e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
 assert len(e) == 1 and e[0]["params"]["text"].endswith("Answered: " + sys.argv[1][:200] + "…"), e' "$LONG" \
   && ok "closing edit holds the first 200 characters and …" || bad "closing edit of a long reply"
 
+start_hook "$WORK/o23c"; base=$(ncalls)
+post /_test/message "{\"chat_id\": 9999, \"text\": \"Green\", \"reply_to\": $MID}" >/dev/null
+post /_test/message "{\"chat_id\": $CHAT, \"text\": \"Green\", \"reply_to\": $MID, \"from_id\": 777}" >/dev/null
+sleep 3
+hook_running && [ ! -s "$WORK/o23c" ] && [ ! -e "$CARDS_STATE_DIR/answers/$RID.json" ] \
+  && ! calls_since "$base" | grep -q sendMessage && ok "replies from another chat or sender are ignored" || bad "stranger replies: $(calls_since "$base" | head -c 400)"
+tap "$RID:0:0" "$CHAT" "$MID"; until_t 30 eval '! hook_running'
+
 echo "AC-2.4 closed cards and stray text"
 until_t 100 eval 'test -z "$(latest_request)"'
 OLD_RID=$RID; base=$(ncalls)
@@ -281,6 +289,13 @@ until_t 50 eval '! ls "$CARDS_STATE_DIR"/{requests,sent,answers,closed}/"$RID".j
 n=$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMessageText" for c in json.load(sys.stdin)))'); sleep 2
 [ "$(calls_since "$base" | py 'import json,sys; print(sum(c["method"] == "editMessageText" for c in json.load(sys.stdin)))')" = "$n" ] \
   && ok "the refused edit is not repeated" || bad "the refused edit is repeated"
+start_hook "$WORK/o25b"; base=$(ncalls)
+post /_test/fail '{"method": "editMessageText", "code": 400}' >/dev/null
+post /_test/fail '{"method": "editMessageReplyMarkup", "code": 400, "times": 20}' >/dev/null
+tap "$RID:0:0" "$CHAT" "$MID"
+until_t 30 eval '! hook_running'
+until_t 50 eval '! ls "$CARDS_STATE_DIR"/{requests,sent,answers,closed}/"$RID".json >/dev/null 2>&1' && until_t 100 broker_idle \
+  && ok "both closing calls refused: request still closes, broker goes idle" || bad "both closing calls refused: $(calls_since "$base" | head -c 400)"
 calls_since 0 | py 'import json,sys
 c = json.load(sys.stdin); raw = json.dumps(c, ensure_ascii=False)
 for x in c:

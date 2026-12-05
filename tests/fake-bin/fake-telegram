@@ -6,7 +6,8 @@ editMessageReplyMarkup}.
 Test controls:
   POST /_test/tap     {"chat_id", "message_id", "data", "from_id"?}       -> {"update_id"}
   POST /_test/message {"chat_id", "text", "reply_to"?, "from_id"?}        -> {"update_id"}
-  POST /_test/fail    {"method", "code"}  the next call to <method> is recorded, then refused with <code>
+  POST /_test/fail    {"method", "code", "times"?}  the next <times> (default 1) calls to <method> are
+                      recorded, then refused with <code>
   GET  /_test/calls   -> [{"method", "params", "at"}]
 Usage: fake-telegram <port-file>
 """
@@ -21,7 +22,7 @@ lock = threading.Condition()
 updates: list[dict] = []
 calls: list[dict] = []
 next_message_id = [100]
-fail_next: dict[str, int] = {}  # method -> HTTP code for its next call
+fail_next: dict[str, list] = {}  # method -> [HTTP code, calls left to refuse]
 
 
 def add_update(kind: str, body: dict) -> int:
@@ -71,13 +72,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"update_id": add_update("message", msg)})
         if self.path == "/_test/fail":
             with lock:
-                fail_next[params["method"]] = int(params["code"])
+                fail_next[params["method"]] = [int(params["code"]), int(params.get("times", 1))]
             return self.reply({"ok": True})
 
         method = self.path.rsplit("/", 1)[-1]
         with lock:
             calls.append({"method": method, "params": params, "at": time.time()})
-            code = fail_next.pop(method, None)
+            code = None
+            if method in fail_next:
+                code, fail_next[method][1] = fail_next[method][0], fail_next[method][1] - 1
+                if fail_next[method][1] <= 0:
+                    del fail_next[method]
         if code:
             return self.reply({"ok": False, "error_code": code, "description": "Bad Request: test failure"}, code)
         if method == "getMe":
