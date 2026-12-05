@@ -80,17 +80,73 @@ def _ppid(pid: int) -> int | None:
 
 
 def engine_process() -> tuple[int, str | None]:
-    """Nearest ancestor that is `claude` or under a `ccd-cli` folder; else the hook's parent."""
+    """Nearest ancestor that is `claude` (argv[0], or argv[1] under an interpreter, as
+    lib/session_panes.py:is_claude reads it) or under a `ccd-cli` folder; else the hook's parent."""
     pid = os.getppid()
     while pid and pid > 1:
         try:
-            argv0 = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            args = [a.decode(errors="replace") for a in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if a]
         except OSError:
             break
-        if os.path.basename(argv0) == "claude" or "ccd-cli" in Path(argv0).parts:
+        if args and ("claude" in [os.path.basename(a) for a in args[:2]] or "ccd-cli" in Path(args[0]).parts):
             return pid, store.proc_start(pid)
         pid = _ppid(pid)
     return os.getppid(), store.proc_start(os.getppid())
+
+
+# --- the desk ------------------------------------------------------------------------------
+class DeskWatch:
+    """Watches the session's transcript for the desk's answer to this call (V-11, V-16, V-20).
+
+    A candidate is a `tool_use` with this tool name and this input (as parsed JSON) that has no
+    `tool_result` yet. The desk has answered once a candidate gets a `tool_result` by its id."""
+
+    def __init__(self, transcript_path: str, session_id: str, agent_id: str | None,
+                 tool_name: str, tool_input: dict):
+        path = transcript_path or ""
+        if agent_id and path:
+            path = os.path.join(os.path.dirname(path), session_id, "subagents", f"agent-{agent_id}.jsonl")
+        self.path, self.tool_name, self.tool_input = path, tool_name, tool_input
+        self.offset, self.tail = 0, b""
+        self.candidate_ids: list[str] = []
+        self.open: set[str] = set()
+        self.done, self.first_read = False, True
+
+    def answered(self) -> bool | None:
+        """Reads only the bytes appended since the last call. None while no candidate is found."""
+        if not self.done:
+            try:
+                with open(self.path, "rb") as f:
+                    f.seek(self.offset)
+                    data = f.read()
+            except OSError:
+                data = b""
+            self.offset += len(data)
+            *lines, self.tail = (self.tail + data).split(b"\n")
+            for line in lines:
+                self._line(line)
+            self.first_read = False
+        return True if self.done else (False if self.candidate_ids else None)
+
+    def _line(self, line: bytes) -> None:
+        try:
+            obj = json.loads(line)
+            content = obj["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            return
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if (block.get("type") == "tool_use" and block.get("name") == self.tool_name
+                    and block.get("input") == self.tool_input):
+                self.candidate_ids.append(block.get("id"))
+                self.open.add(block.get("id"))
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in self.open:
+                if self.first_read:  # an earlier identical call, answered before this hook started
+                    self.open.discard(block["tool_use_id"])
+                    self.candidate_ids.remove(block["tool_use_id"])
+                else:
+                    self.done = True
 
 
 # --- cards --------------------------------------------------------------------------------
@@ -139,18 +195,30 @@ def handle_permission_request(ev: dict, config: dict) -> dict | None:
     started = time.time()
     token = store.read_token(config)
     engine_pid, engine_start = engine_process()
-    rid = store.new_id("r")
     session_id = str(ev.get("session_id") or "")
     label = os.path.basename(str(ev.get("cwd") or "").rstrip("/")) or "?"
-    store.write_json(store.path("requests", f"{rid}.json"), {
-        "id": rid, "kind": "question", "session_id": session_id, "mode_key": session_id,
-        "label": label, "created": started, "deadline": started + store.wait_seconds(config),
-        "hook_pid": os.getpid(), "hook_start": store.proc_start(os.getpid()),
-        "cards": build_question_cards(tool_input, label, "question"),
-    })
+    desk = DeskWatch(str(ev.get("transcript_path") or ""), session_id, ev.get("agent_id"),
+                     ev["tool_name"], tool_input)
+    rid = None
+    no_candidate_logged = False
 
     def close(reason: str) -> None:
-        store.write_json(store.path("closed", f"{rid}.json"), {"reason": reason, "at": time.time()})
+        if rid:
+            store.write_json(store.path("closed", f"{rid}.json"), {"reason": reason, "at": time.time()})
+
+    def set_attended() -> None:  # the mode key is the session id until Phase 5
+        store.write_json(store.path("sessions", session_id, "attended.json"), {"at": time.time()})
+
+    def desk_answered() -> bool:
+        """True once the desk has answered; raises SessionEnded when the session's engine is gone."""
+        nonlocal no_candidate_logged
+        if not store.alive(engine_pid, engine_start):
+            raise SessionEnded()
+        found = desk.answered()
+        if found is None and not no_candidate_logged and time.time() - started >= 15:
+            no_candidate_logged = True
+            log_error(f"{rid or 'request'}: no matching tool_use in {desk.path or 'the transcript'} after 15 s")
+        return found is True
 
     def on_signal(signum, frame):
         raise SessionEnded()
@@ -158,11 +226,25 @@ def handle_permission_request(ev: dict, config: dict) -> dict | None:
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, on_signal)
 
-    ensure_broker()
-    answer_file = store.path("answers", f"{rid}.json")
-    rejected = None  # (mtime, size) of the last answer file found invalid, so it is logged once
-    last_broker_check = time.monotonic()
     try:
+        # FR-38: during the card delay only the desk is watched; nothing reaches Telegram
+        while time.time() < started + config["card_delay_seconds"]:
+            if desk_answered():
+                set_attended()
+                return None
+            time.sleep(POLL)
+
+        rid = store.new_id("r")
+        store.write_json(store.path("requests", f"{rid}.json"), {
+            "id": rid, "kind": "question", "session_id": session_id, "mode_key": session_id,
+            "label": label, "created": started, "deadline": started + store.wait_seconds(config),
+            "hook_pid": os.getpid(), "hook_start": store.proc_start(os.getpid()),
+            "cards": build_question_cards(tool_input, label, "question"),
+        })
+        ensure_broker()
+        answer_file = store.path("answers", f"{rid}.json")
+        rejected = None  # (mtime, size) of the last answer file found invalid, so it is logged once
+        last_broker_check = time.monotonic()
         while True:
             ans = store.read_json(answer_file)
             if ans is not None:
@@ -176,11 +258,13 @@ def handle_permission_request(ev: dict, config: dict) -> dict | None:
                 if rejected != (st.st_mtime_ns, st.st_size):
                     rejected = (st.st_mtime_ns, st.st_size)
                     log_error(f"{rid}: ignored an answer file without a valid signature")
+            if desk_answered():
+                close("desk")
+                set_attended()
+                return None
             if time.time() >= started + store.wait_seconds(config):
                 close("timeout")  # ponytail: Phase 5 turns this into an unattended decision
                 return None
-            if not store.alive(engine_pid, engine_start):
-                raise SessionEnded()
             if time.monotonic() - last_broker_check >= 5:
                 ensure_broker()
                 last_broker_check = time.monotonic()

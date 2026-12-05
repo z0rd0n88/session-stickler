@@ -5,6 +5,7 @@
 # Usage: tests/cards-smoke.sh
 # shellcheck disable=SC2015  # `ok` always succeeds, so `test && ok || bad` is a safe if/else here
 # shellcheck disable=SC2016  # `until_t N eval '...'` is single-quoted on purpose: re-expanded each poll
+# shellcheck disable=SC2034  # so variables read only inside those eval strings look unused
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,7 +79,7 @@ json.dump({"hook_event_name": "PermissionRequest",
   "transcript_path": "/home/someone/.claude/projects/secret-transcript.jsonl",
   "session_id": sys.argv[3] if len(sys.argv) > 3 else "sess-2",
   "cwd": "/home/someone/private-folder/proj", "permission_mode": "default",
-  "tool_name": "AskUserQuestion", "tool_input": eval(sys.argv[2])}, open(sys.argv[1], "w"))' "$1" "$2"; }
+  "tool_name": "AskUserQuestion", "tool_input": eval(sys.argv[2])}, open(sys.argv[1], "w"))' "$@"; }
 answers_of() { py 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1]).read())["hookSpecificOutput"]["decision"]["updatedInput"]["answers"], sort_keys=True))' "$1" 2>/dev/null; }
 hook_running() { kill -0 "$HOOK" 2>/dev/null; }
 
@@ -333,7 +334,7 @@ last_edit() { calls_since "$1" | py 'import json,sys
 e = [c for c in json.load(sys.stdin) if c["method"] == "editMessageText"]
 print(e[-1]["params"]["text"].splitlines()[-1] if e else "")'; }
 send_times() { calls_since "$1" | py 'import json,sys
-print(" ".join(f"{c[\"at\"]:.2f}" for c in json.load(sys.stdin) if c["method"] == "sendMessage"))'; }
+print(" ".join("%.2f" % c["at"] for c in json.load(sys.stdin) if c["method"] == "sendMessage"))'; }
 now() { date +%s.%N; }
 rid_of() { py 'import glob,json,sys
 print(next(json.load(open(f))["id"] for f in glob.glob(sys.argv[1] + "/requests/r-*.json") if json.load(open(f))["session_id"] == sys.argv[2]))' "$CARDS_STATE_DIR" "$1" 2>/dev/null; }
@@ -384,7 +385,7 @@ mk_event "$WORK/ev33b" '{"questions": [Q("Session B?", ["B1", "B2"])]}' s33b
 "$CLI" hook <"$WORK/ev33b" >"$WORK/o33b" & HB=$!
 until_t 100 eval 'test "$(find "$CARDS_STATE_DIR/sent" -name "r-*.json" | wc -l)" = 2' && ok "both cards sent" || bad "both cards sent"
 BP=$(cat "$CARDS_STATE_DIR/broker.lock")
-kill -0 "$BP" 2>/dev/null && [ "$(pgrep -fc 'cards_broker.py')" = 1 ] && ok "broker.lock names the one live broker ($BP)" || bad "brokers: $(pgrep -fa cards_broker.py)"
+kill -0 "$BP" 2>/dev/null && [ "$(pgrep -fc '^[^ ]*python3 [^ ]*/cards_broker\.py$')" = 1 ] && ok "broker.lock names the one live broker ($BP)" || bad "brokers: $(pgrep -fa cards_broker.py)"
 ! python3 "$ROOT/lib/session_panes.py" tree "$$" 2>/dev/null | grep -qw "$BP" && ok "the broker is not in the hooks' process tree" || bad "broker in the tree"
 RA=$(rid_of s33a); RB=$(rid_of s33b)
 tap "$RA:0:1" "$CHAT" "$(msg_n "$RA" 0)"; tap "$RB:0:0" "$CHAT" "$(msg_n "$RB" 0)"

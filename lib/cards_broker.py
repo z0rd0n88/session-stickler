@@ -17,7 +17,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cards_store as store  # noqa: E402
 
 SEND_GAP = 1.05  # NFR-3: at most one message per 1.05 s
-RETRY_DELAY = 2  # ponytail: fixed retry for every error; Phase 3 adds 429/4xx/5xx rules
+MAX_BACKOFF = 30
+
+
+def refused(e: "TelegramError") -> bool:
+    """A 4xx other than 429: Telegram will refuse the same call again, so it is not retried."""
+    return 400 <= e.error_code < 500 and e.error_code != 429
 
 
 class TelegramError(Exception):
@@ -58,23 +63,50 @@ class Broker:
         self.last_send = 0.0
         self.stop = threading.Event()
 
-    def call(self, method: str, params: dict, timeout: float = 35) -> dict:
+    def any_open(self) -> bool:
+        return any(not store.path("closed", f.name).exists() for f in store.path("requests").glob("r-*.json"))
+
+    def call(self, method: str, params: dict, timeout: float = 35, needed=None) -> dict:
+        """The §5 error rules. 429: wait `retry_after`, retry. Other 4xx: log, raise. 5xx or network:
+        retry after 1, 2, 4 … 30 s while `needed()` (default: a request is open), else raise."""
+        delay = 1
         while True:
             try:
                 return api(self.token, method, params, timeout)
             except TelegramError as e:
                 log(f"{method}: {e}")
-                if self.stop.wait(RETRY_DELAY):
+                if refused(e):
+                    raise
+                if e.error_code == 429:
+                    wait = e.retry_after or 1
+                elif (needed or self.any_open)():
+                    wait, delay = delay, min(delay * 2, MAX_BACKOFF)
+                else:
+                    raise
+                if self.stop.wait(wait):
                     raise
 
     # --- outbox --------------------------------------------------------------------------
     def send_cards(self, rid: str, req: dict) -> None:
         sent = {"message_ids": [], "values": [None] * len(req["cards"]),
                 "ticks": [[] for _ in req["cards"]], "error": None}
+
+        def still_open() -> bool:
+            return (store.path("requests", f"{rid}.json").exists()
+                    and not store.path("closed", f"{rid}.json").exists())
+
         for i, card in enumerate(req["cards"]):
             time.sleep(max(0.0, self.last_send + SEND_GAP - time.monotonic()))
-            msg = self.call("sendMessage", {"chat_id": self.chat_id, "text": card["text"],
-                                            "reply_markup": {"inline_keyboard": keyboard(rid, i, card)}})
+            try:
+                msg = self.call("sendMessage", {"chat_id": self.chat_id, "text": card["text"],
+                                                "reply_markup": {"inline_keyboard": keyboard(rid, i, card)}},
+                                needed=still_open)
+            except TelegramError as e:
+                self.last_send = time.monotonic()
+                if not refused(e):
+                    return  # closed while Telegram was down; the next pass closes it
+                sent["error"] = str(e)  # FR-33: not sent again; the request runs to its deadline
+                break
             self.last_send = time.monotonic()
             sent["message_ids"].append(msg["message_id"])
         store.write_json(store.path("sent", f"{rid}.json"), sent)
@@ -93,12 +125,10 @@ class Broker:
         params = {"chat_id": self.chat_id, "message_id": mid, "text": text,
                   "reply_markup": {"inline_keyboard": []}}
         try:
-            api(self.token, "editMessageText", params)
+            self.call("editMessageText", params)
         except TelegramError as e:
-            log(f"editMessageText: {e}")
             if e.error_code != 400:
-                self.call("editMessageText", params)
-                return
+                return  # Telegram down and nothing else open: the buttons stay, a tap gets "closed"
             # a refused edit must not leave live buttons on a closed card; tried once, since a card
             # the user deleted refuses this too and the request must still close
             try:
@@ -230,13 +260,19 @@ class Broker:
             offset = int(offset_file.read_text())
         except (OSError, ValueError):
             offset = 0
+        delay = 1
         while not self.stop.is_set():
             try:
                 updates = api(self.token, "getUpdates", {
                     "offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]}, 35)
+                delay = 1
             except TelegramError as e:
                 log(f"getUpdates: {e}")
-                self.stop.wait(RETRY_DELAY)
+                if e.error_code == 429:
+                    self.stop.wait(e.retry_after or 1)
+                else:  # until the broker goes idle
+                    self.stop.wait(delay)
+                    delay = min(delay * 2, MAX_BACKOFF)
                 continue
             try:
                 for upd in updates:
@@ -253,7 +289,7 @@ class Broker:
                 store.write_json(store.path("polled.json"), {"at": time.time()})
             except Exception as e:  # never let the inbox thread die quietly
                 log(f"inbox: {type(e).__name__}: {e}")
-                self.stop.wait(RETRY_DELAY)
+                self.stop.wait(1)
 
 
 def keyboard(rid: str, i: int, card: dict, ticks: list | tuple = ()) -> list:
