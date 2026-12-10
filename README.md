@@ -241,9 +241,9 @@ session-stickler/
     └── brief.md              # smoke-test brief: expects the reply "PONG"
 ```
 
-## Roadmap (designed, not built)
+## Roadmap and status
 
-[`docs/ideas/session-board.md`](docs/ideas/session-board.md) plans the next step. A short spike will test whether Claude Code's native `--bg` background sessions can replace the tmux layer. Then comes a one-line-per-session board (`session-relay list` is a first version of it), and a child-to-parent inbox written by the `Stop` hook, which removes the blocking wait. [`docs/ideas/session-management-nebula.md`](docs/ideas/session-management-nebula.md) ranks further candidates, led by `session-worktree`, which would give each child its own git worktree. `session-airspace` and `session-relay` came out of the same exploration.
+The roadmap and the status of each track live in one page: [session-stickler roadmap and status](https://claude.ai/artifact/6uVtZqwTCSqnoHc63WrJF4). The design docs behind it are in [`docs/ideas/`](docs/ideas/).
 
 ## Credits and license
 
