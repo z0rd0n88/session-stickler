@@ -20,6 +20,7 @@ Usage:
                                         a path
   session_panes.py footer               "<busy> <work> <rows>" for a screen's text on stdin (tests)
   session_panes.py inputbox             exit 0 if the screen on stdin shows the normal input box, else 1
+  session_panes.py dialog               print the dialog footer line of the screen on stdin, or exit 1
   session_panes.py last <dir>           the child's last reply (done.json), or its failure
                                         (failed.json) when that is newer
 
@@ -344,9 +345,34 @@ def parse_footer(screen):
     return bool(BUSY_RE.search(status)), max(counted, rows), rows
 
 
-BOX_RE = re.compile(r"^───")     # column 0: rules inside the transcript are indented
-SCROLLED_RE = re.compile(r"^─+ ↑ \d+ more ─")
+BOTTOM_RE = re.compile(r"^─+$")           # column 0, rule only: rules inside the transcript are indented
+TOP_RE = re.compile(r"^(─| \S.*─$)")      # " name… ─": a long session name in a narrow pane
+SCROLLED_RE = re.compile(r"^─+ ↑ \d+ more\b")
 BOX_BELOW = 20                   # most non-blank lines under the box: status, subagent rows, "/" menu
+FOOTER_RE = re.compile(r"(^|·)\s*esc to (cancel|close|go back)\s*(·|$)", re.IGNORECASE)
+
+
+def box_rules(lines):
+    """(top, bottom) line numbers of the input box's two rules, or None. The bottom rule is the last
+    line of rule characters only; the top is the nearest rule above it. Draft lines inside the box
+    start with "❯ ", "! " or two spaces, so they are never taken for the top rule."""
+    bottoms = [i for i, line in enumerate(lines) if BOTTOM_RE.match(line)]
+    if not bottoms:
+        return None
+    bottom = bottoms[-1]
+    top = next((i for i in range(bottom - 1, -1, -1) if TOP_RE.match(lines[i])), None)
+    return None if top is None else (top, bottom)
+
+
+def dialog_footer(screen):
+    """The footer line of a choice dialog (a permission prompt, the trust dialog, /model, /config):
+    one "·"-separated hint is "esc to cancel", "esc to close" or "esc to go back" ("Esc" before
+    2.1.355). Dialogs replace the input box, so with the box on screen only the lines under it are
+    looked at: the same words in the transcript or in a draft are not a dialog."""
+    lines = screen.rstrip("\n").splitlines()
+    rules = box_rules(lines)
+    region = lines[rules[1] + 1:] if rules else lines[-30:]
+    return next((line.strip() for line in region if FOOTER_RE.search(line)), None)
 
 
 def input_box(screen):
@@ -356,10 +382,10 @@ def input_box(screen):
     the top rule then reads "─── ↑ 3 more ───" and "❯" is out of view. A session name shortens the top
     rule in a narrow pane. "!" in place of "❯" is bash mode, where Enter runs a shell command."""
     lines = screen.splitlines()
-    rules = [i for i, line in enumerate(lines) if BOX_RE.match(line)]
-    if len(rules) < 2:
+    rules = box_rules(lines)
+    if rules is None:
         return False
-    top, bottom = rules[-2:]
+    top, bottom = rules
     below = [line for line in lines[bottom + 1:] if line.strip()]
     if len(below) > BOX_BELOW:
         return False
@@ -446,6 +472,11 @@ def main(argv):
         print(int(busy), work, rows)
     elif cmd == "inputbox" and len(argv) == 2:
         return 0 if input_box(sys.stdin.read()) else 1
+    elif cmd == "dialog" and len(argv) == 2:
+        line = dialog_footer(sys.stdin.read())
+        if line is None:
+            return 1
+        print(line)
     elif cmd == "ram":
         cmd_ram()
     elif cmd == "last" and len(argv) == 3:
