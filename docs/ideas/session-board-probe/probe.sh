@@ -49,8 +49,6 @@ cmd_check() {
   echo "first account:   $(account first | masked)"
   if [ -d "$SECOND" ]; then echo "second account:  $(account second | masked)"
   else echo "second account:  not signed in yet (run: $0 signin)"; fi
-  if [ -d "$HOME/.claude-cc2" ]; then echo "old cc2 folder:  still there, not used by this test"
-  else echo "old cc2 folder:  gone"; fi
   echo "hooks that look like an account guard, in $FIRST_SETTINGS:"
   if [ -r "$FIRST_SETTINGS" ]; then
     jq -r '.hooks // {} | .. | .command? // empty' "$FIRST_SETTINGS" \
