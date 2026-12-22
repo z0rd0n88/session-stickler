@@ -68,7 +68,7 @@ sleep 1; ! session-relay last "$A" | grep -q 'never sent' && ok "the prompt that
 check "unknown target is refused" bash -c "! session-relay last nosuch"
 session-relay send "$A" 'ASK-PERMISSION run a command' >/dev/null 2>&1
 ADIR=$(python3 "$ROOT/lib/session_panes.py" list | awk -F'\t' -v a="$A" '$2 == a {print $10}')
-for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'Esc to cancel' && break; sleep 0.2; done
+for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'esc to cancel' && break; sleep 0.2; done
 out=$(session-relay send "$A" 'what time is it?' 2>&1); rc=$?
 [ "$rc" -eq 5 ] && grep -q "showing a dialog" <<<"$out" && ok "send refuses a child showing a permission prompt (exit 5)" || { bad "send refuses a dialog (rc $rc)"; echo "$out"; }
 sleep 1; [ ! -e "$ADIR/approved" ] && ok "the prompt was not approved by send" || bad "send approved the permission prompt"
@@ -87,13 +87,29 @@ grep -q 'echo: after a slash command' <<<"$reply" && ok "send --wait works after
 # A picker whose footer has other hints before "Esc to cancel" (seen live with /model, whose Enter
 # saves a new default model) is a dialog too.
 session-relay send "$A" '/picker' >/dev/null 2>&1
-for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'Enter to save' && break; sleep 0.2; done
+for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'enter to save' && break; sleep 0.2; done
 out=$(session-relay send "$A" 'into the picker' 2>&1); rc=$?
 [ "$rc" -eq 5 ] && grep -q "showing a dialog" <<<"$out" && ok "send refuses a picker whose footer ends in Esc to cancel (exit 5)" || { bad "send refuses a picker (rc $rc)"; echo "$out"; }
 sleep 1; [ ! -e "$ADIR/picked" ] && ok "nothing was picked in it" || bad "send picked an option in the picker"
 tmux send-keys -t "smoke:1" Enter   # close it, as a person would
 for _ in $(seq 1 25); do [ -e "$ADIR/picked" ] && break; sleep 0.2; done
 sleep 6
+# Claude Code 2.1.355 writes "esc to ..." in lowercase, older versions "Esc to ...". A footer neither
+# wording knows leaves no input box on screen, so send refuses that too.
+ADIR2="$ADIR/picked"
+for case in 'Enter to confirm · Esc to cancel|old wording' 'enter to confirm · esc to cancel|trust prompt' \
+            '↑ to switch tabs · esc to go back|go back' '/ to search · esc to close|close' 'press q to leave|unknown screen'; do
+  footer=${case%|*} name=${case#*|}
+  rm -f "$ADIR2"
+  session-relay send "$A" "/picker $footer" >/dev/null 2>&1
+  for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -qF "$footer" && break; sleep 0.2; done
+  out=$(session-relay send "$A" 'into the dialog' 2>&1); rc=$?
+  sleep 0.5
+  [ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" && [ ! -e "$ADIR2" ] && ok "send refuses: $name (exit 5)" || { bad "send refuses: $name (rc $rc)"; echo "$out"; }
+  tmux send-keys -t "smoke:1" Enter
+  for _ in $(seq 1 25); do [ -e "$ADIR2" ] && break; sleep 0.2; done
+  sleep 0.3
+done
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)

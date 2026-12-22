@@ -19,6 +19,7 @@ Usage:
                                         a turn runs, and a token for later calls. socket: a name, or
                                         a path
   session_panes.py footer               "<busy> <work> <rows>" for a screen's text on stdin (tests)
+  session_panes.py inputbox             exit 0 if the screen on stdin shows the normal input box, else 1
   session_panes.py last <dir>           the child's last reply (done.json), or its failure
                                         (failed.json) when that is newer
 
@@ -343,6 +344,24 @@ def parse_footer(screen):
     return bool(BUSY_RE.search(status)), max(counted, rows), rows
 
 
+BOX_RE = re.compile(r"^─{8,}")   # column 0: rules inside the transcript are indented
+BOX_BELOW = 20                   # most non-blank lines under the box: status, subagent rows, "/" menu
+
+
+def input_box(screen):
+    """True if the screen shows Claude Code's normal input box: two rules with "❯" starting the first
+    line between them, and little under the lower one. Every dialog and panel replaces the box, so a
+    screen without it is one where Enter may do something else. ("!" in place of "❯" is bash mode,
+    where Enter runs a shell command.)"""
+    lines = screen.splitlines()
+    rules = [i for i, line in enumerate(lines) if BOX_RE.match(line)]
+    if len(rules) < 2:
+        return False
+    top, bottom = rules[-2:]
+    return (lines[top + 1].startswith("❯")
+            and sum(1 for line in lines[bottom + 1:] if line.strip()) <= BOX_BELOW)
+
+
 def footer(socket, pane_id):
     return parse_footer(screen_tail(socket, pane_id))
 
@@ -419,6 +438,8 @@ def main(argv):
     elif cmd == "footer" and len(argv) == 2:
         busy, work, rows = parse_footer(sys.stdin.read())
         print(int(busy), work, rows)
+    elif cmd == "inputbox" and len(argv) == 2:
+        return 0 if input_box(sys.stdin.read()) else 1
     elif cmd == "ram":
         cmd_ram()
     elif cmd == "last" and len(argv) == 3:

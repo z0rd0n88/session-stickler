@@ -25,7 +25,7 @@
 # surely new work is waited on (a new subagent, or a new shell once no subagent shows), and the
 # reply ends with a note saying so.
 # send exits 3 if the child is held, 4 for a blast-off child without --force, 5 if it shows a
-# dialog (Enter would answer it; after a sent prompt, the reply so far is printed first), 2 on a
+# dialog or no input box (Enter might answer it; after a sent prompt, the reply so far is printed first), 2 on a
 # --wait timeout (after a sent prompt, with the reply so far), 1 if claude exits while waiting.
 # env: SWITCH_SESSION=handoff   RELAY_WAIT=600 (default --wait seconds)
 #      RELAY_BG_SETTLE=10 (--wait: once background work was seen, the quiet seconds after the
@@ -40,14 +40,23 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 # dialog_line: print the footer line of a choice dialog on the child's screen (a permission prompt,
 # the trust dialog, a question menu, a /model or /config panel) and succeed; fail when there is
-# none. Their footer line holds "Esc to cancel", "Esc to close" or "Esc to go back" as one of its
-# "·"-separated hints ("Esc to cancel · Tab to amend", "s to use this session only · Enter to save ·
-# Esc to cancel"); normal replies and the input box do not. A dialog takes Enter as "choose the highlighted option", so `send` must
-# never press Enter while one is open: on a permission prompt that option is "1. Yes", on /model
-# it saves the highlighted model as the default for new sessions.
+# none. Their footer line holds "esc to cancel", "esc to close" or "esc to go back" as one of its
+# "·"-separated hints ("enter to confirm · esc to cancel", "s to use this session only · enter to save
+# · esc to cancel"); older Claude Code writes "Esc", so either case matches. Normal replies and the
+# input box do not.
 dialog_line() {
   tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | tail -n 30 \
-    | grep -m1 -E '(^|·)[[:space:]]*Esc to (cancel|close|go back)[[:space:]]*(·|$)'
+    | grep -m1 -iE '(^|·)[[:space:]]*esc to (cancel|close|go back)[[:space:]]*(·|$)'
+}
+
+# blocked: succeed, with the reason in $dlg, unless Enter is safe to press: no dialog footer AND the
+# normal input box is on screen. A dialog takes Enter as "choose the highlighted option" (on a
+# permission prompt "1. Yes"; on /model it saves a new default model), so `send` presses Enter only
+# on a screen it knows; new dialog wording is refused, not missed.
+blocked() {
+  dlg=$(dialog_line) && { dlg="showing a dialog (${dlg#"${dlg%%[![:space:]]*}"})"; return 0; }
+  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | python3 "$LIB/session_panes.py" inputbox && return 1
+  dlg="showing a screen with no input box (a dialog this version does not know?)"
 }
 
 # busy: the child is in a turn: its state is `working` (Claude Code's "esc to interrupt" footer, or
@@ -124,8 +133,8 @@ cmd_send() {
     done
   fi
 
-  if dlg=$(dialog_line); then
-    echo "error: $T_TARGET is showing a dialog (${dlg#"${dlg%%[![:space:]]*}"}); nothing was sent." >&2
+  if blocked; then
+    echo "error: $T_TARGET is $dlg; nothing was sent." >&2
     echo "Enter would pick its highlighted option, which on a permission prompt approves the command." >&2
     echo "See it with: session-relay read $T_TARGET. Answer it in a terminal (tmux -L $T_SOCKET attach -t $(sed 's|^.*/||; s|:[^:]*$||' <<<"$T_TARGET"))." >&2
     exit 5
@@ -145,8 +154,8 @@ cmd_send() {
   tm paste-buffer -p -d -b "$buf" -t "$T_PANE_ID"
   sleep 0.5   # let the TUI finish taking the paste before the submitting Enter
   # A dialog can open between the check above and now (the child was mid-turn). Look again.
-  if dlg=$(dialog_line); then
-    echo "error: $T_TARGET opened a dialog while the prompt was being pasted; Enter was NOT pressed." >&2
+  if blocked; then
+    echo "error: after the paste $T_TARGET is $dlg; Enter was NOT pressed." >&2
     echo "See it with: session-relay read $T_TARGET. Answer it in a terminal, then send again." >&2
     exit 5
   fi
