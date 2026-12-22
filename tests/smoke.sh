@@ -110,6 +110,20 @@ for case in 'Enter to confirm · Esc to cancel|old wording' 'enter to confirm ·
   for _ in $(seq 1 25); do [ -e "$ADIR2" ] && break; sleep 0.2; done
   sleep 0.3
 done
+out=$(session-relay send "$A" --wait=15 $'POPUP-ON-PASTE\nsecond line' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'Enter was NOT pressed' <<<"$out" && ok "a dialog that opens during the paste gets no Enter" || { bad "dialog during paste (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" Enter
+for _ in $(seq 1 25); do session-relay last "$A" | grep -q 'POPUP-ON-PASTE' && break; sleep 0.2; done
+# The input box check on screens as 2.1.355 draws them.
+box() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" inputbox; }
+LINE=$(printf '─%.0s' $(seq 1 80)); MORE='─── ↑ 3 more ─────────'
+box "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on" && ok "input box: the normal one" || bad "input box: normal"
+box "$MORE\n  word word\n  word\n$LINE\n  ⏸ manual mode on" && ok "input box: a long draft, scrolled" || bad "input box: scrolled"
+box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a named session in a narrow pane" || bad "input box: named"
+! box "$LINE\n! ls\n$LINE\n  ! for shell mode" && ok "input box: bash mode is refused" || bad "input box: bash mode"
+! box "$MORE\n! word\n$LINE\n  ! for shell mode" && ok "input box: scrolled bash mode is refused" || bad "input box: scrolled bash mode"
+! box "$LINE\n  1. Yes\n$LINE" && ok "input box: two rules without the prompt mark are refused" || bad "input box: no mark"
+! box "$LINE\n❯ old\n$LINE$(printf '\\n x%.0s' $(seq 1 21))" && ok "input box: one far up the screen is refused" || bad "input box: far up"
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)
