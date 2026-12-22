@@ -19,8 +19,9 @@ Usage:
                                         a turn runs, and a token for later calls. socket: a name, or
                                         a path
   session_panes.py footer               "<busy> <work> <rows>" for a screen's text on stdin (tests)
-  session_panes.py inputbox             exit 0 if the screen on stdin shows the normal input box, else 1
-  session_panes.py dialog               print the dialog footer line of the screen on stdin, or exit 1
+  session_panes.py inputbox [rows]      exit 0 if the screen on stdin shows the normal input box, else 1
+  session_panes.py dialog [rows]        print the dialog footer line of the screen on stdin, or exit 1
+                                        (rows: stdin is scrollback plus a screen of that many rows)
   session_panes.py last <dir>           the child's last reply (done.json), or its failure
                                         (failed.json) when that is newer
 
@@ -364,28 +365,57 @@ def box_rules(lines):
     return None if top is None else (top, bottom)
 
 
-def dialog_footer(screen):
+DRAFT_RE = re.compile(r"^(  |$)")   # a draft's second and later lines are indented two spaces
+
+
+def find_box(text, rows=None):
+    """(lines, top, bottom) for the input box, or None. `text` is a capture-pane; with `rows`, its
+    last `rows` lines are the screen and any lines before them the pane's scrollback. A draft taller
+    than the box's limit can push the top rule and the "❯" line off the screen (seen on 2.1.356 in
+    a 12-row pane): then the screen above the bottom rule is all draft lines, and the scrollback just
+    above it must end in the top rule, the "❯" line and more draft lines, unbroken."""
+    lines = text.splitlines()
+    start = max(0, len(lines) - rows) if rows else 0
+    rules = box_rules(lines[start:])
+    if rules:
+        return lines, start + rules[0], start + rules[1]
+    bottoms = [i for i in range(start, len(lines)) if BOTTOM_RE.match(lines[i])]
+    if not start or not bottoms:
+        return None
+    i = bottoms[-1] - 1
+    while i > 0 and DRAFT_RE.match(lines[i]):
+        i -= 1
+    if i < start and lines[i].startswith("❯") and TOP_RE.match(lines[i - 1]):
+        return lines, i - 1, bottoms[-1]
+    return None
+
+
+def dialog_footer(text, rows=None):
     """The footer line of a choice dialog (a permission prompt, the trust dialog, /model, /config):
     one "·"-separated hint is "esc to cancel", "esc to close" or "esc to go back" ("Esc" before
     2.1.355). Dialogs replace the input box, so with the box on screen only the lines under it are
     looked at: the same words in the transcript or in a draft are not a dialog."""
-    lines = screen.rstrip("\n").splitlines()
-    rules = box_rules(lines)
-    region = lines[rules[1] + 1:] if rules else lines[-30:]
+    box = find_box(text, rows)
+    if box:
+        lines, _, bottom = box
+        region = lines[bottom + 1:]
+    else:
+        screen = text.splitlines()[-rows:] if rows else text.splitlines()
+        region = screen[-30:]
     return next((line.strip() for line in region if FOOTER_RE.search(line)), None)
 
 
-def input_box(screen):
+def input_box(text, rows=None):
     """True if the screen shows Claude Code's normal input box: two rules with "❯" starting the first
     line between them, and little under the lower one. Every dialog and panel replaces the box, so a
     screen without it is one where Enter may do something else. A long draft scrolls inside the box:
     the top rule then reads "─── ↑ 3 more ───" and "❯" is out of view. A session name shortens the top
-    rule in a narrow pane. "!" in place of "❯" is bash mode, where Enter runs a shell command."""
-    lines = screen.splitlines()
-    rules = box_rules(lines)
-    if rules is None:
+    rule in a narrow pane. "!" in place of "❯" is bash mode, where Enter runs a shell command.
+    `text` and `rows` are as for find_box."""
+    box = find_box(text, rows)
+    if box is None:
         return False
-    top, bottom = rules
+    lines, top, bottom = box
     below = [line for line in lines[bottom + 1:] if line.strip()]
     if len(below) > BOX_BELOW:
         return False
@@ -470,10 +500,10 @@ def main(argv):
     elif cmd == "footer" and len(argv) == 2:
         busy, work, rows = parse_footer(sys.stdin.read())
         print(int(busy), work, rows)
-    elif cmd == "inputbox" and len(argv) == 2:
-        return 0 if input_box(sys.stdin.read()) else 1
-    elif cmd == "dialog" and len(argv) == 2:
-        line = dialog_footer(sys.stdin.read())
+    elif cmd == "inputbox" and len(argv) in (2, 3):
+        return 0 if input_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
+    elif cmd == "dialog" and len(argv) in (2, 3):
+        line = dialog_footer(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None)
         if line is None:
             return 1
         print(line)
