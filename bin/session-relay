@@ -42,11 +42,11 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 # the trust dialog, a question menu, a /model or /config panel) and succeed; fail when there is
 # none. Their footer line holds "esc to cancel", "esc to close" or "esc to go back" as one of its
 # "·"-separated hints ("enter to confirm · esc to cancel", "s to use this session only · enter to save
-# · esc to cancel"); older Claude Code writes "Esc", so either case matches. Normal replies and the
-# input box do not. (The input box check needs 2.1.0 or later: older versions draw ">" for "❯".)
+# · esc to cancel"); older Claude Code writes "Esc", so either case matches. When the input box is on
+# screen only the lines under it count, so the same words in a reply or a draft are not a dialog.
+# (The input box check needs 2.1.0 or later: older versions draw ">" for "❯".)
 dialog_line() {
-  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | tail -n 30 \
-    | grep -m1 -iE '(^|·)[[:space:]]*esc to (cancel|close|go back)[[:space:]]*(·|$)'
+  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | python3 "$LIB/session_panes.py" dialog
 }
 
 # blocked: succeed, with the reason in $dlg, unless Enter is safe to press: no dialog footer AND the
@@ -103,6 +103,9 @@ cmd_send() {
   [ -n "$target" ] && [ "$have_text" -eq 1 ] && [ -n "$text" ] \
     || { echo 'usage: session-relay send <target> [--wait[=SECS]] [--force] "<prompt>" | -f file | -' >&2; exit 1; }
   [ -z "$wait" ] || [[ "$wait" =~ ^[0-9]+$ ]] || { echo "error: --wait takes whole seconds" >&2; exit 1; }
+  # A leading "!" switches Claude Code's input box to bash mode: Enter would run the rest as a shell
+  # command, and the box would stay in bash mode for later prompts.
+  [ "${text:0:1}" != "!" ] || { echo 'error: a prompt starting with "!" would run as a shell command in the child; nothing was sent. Start it with other text.' >&2; exit 1; }
 
   resolve_target "$target"
   if [ "$T_STATE" = held ]; then
@@ -156,7 +159,8 @@ cmd_send() {
   # A dialog can open between the check above and now (the child was mid-turn). Look again.
   if blocked; then
     echo "error: after the paste $T_TARGET is $dlg; Enter was NOT pressed." >&2
-    echo "See it with: session-relay read $T_TARGET. Answer it in a terminal, then send again." >&2
+    echo "The prompt is still in its input box. See it with: session-relay read $T_TARGET. In a terminal," \
+         "answer the dialog and clear the box (Ctrl-C once), then send again." >&2
     exit 5
   fi
   tm send-keys -t "$T_PANE_ID" Enter

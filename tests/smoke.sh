@@ -124,6 +124,20 @@ box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a name
 ! box "$MORE\n! word\n$LINE\n  ! for shell mode" && ok "input box: scrolled bash mode is refused" || bad "input box: scrolled bash mode"
 ! box "$LINE\n  1. Yes\n$LINE" && ok "input box: two rules without the prompt mark are refused" || bad "input box: no mark"
 ! box "$LINE\n❯ old\n$LINE$(printf '\\n x%.0s' $(seq 1 21))" && ok "input box: one far up the screen is refused" || bad "input box: far up"
+N40=$(printf '─%.0s' $(seq 1 40))
+box " a-very-long-session-name-for-testing… ─\n❯ \n$N40\n  ⏸ manual mode on" && ok "input box: a long session name in a 40-column pane (2.1.355)" || bad "input box: named, 40 columns"
+box "─── ↑ 16 more  a-very-long-session-na… ─\n  word word\n$N40\n  ⏸ manual mode on" && ok "input box: scrolled, named, 40 columns (2.1.355)" || bad "input box: scrolled named narrow"
+dlg() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" dialog >/dev/null; }
+! dlg "$LINE\n❯ please ignore · esc to cancel\n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a draft are not a dialog" || bad "dialog: draft"
+! dlg "⏺ It says · esc to cancel\n\n$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a reply are not a dialog" || bad "dialog: reply"
+dlg " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel" && ok "dialog: a permission prompt is one" || bad "dialog: permission prompt"
+# The same words sent as a prompt: the draft and then the echoed reply show them above or in the box.
+out=$(session-relay send "$A" --wait=15 'quote: enter to confirm · esc to cancel' 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q 'echo: quote' <<<"$out" && ok "a prompt quoting a dialog footer is sent" || { bad "footer quoted in a prompt (rc $rc)"; echo "$out"; }
+out=$(session-relay send "$A" --wait=15 'after the quote' 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "the next prompt is sent with that footer still in the transcript" || { bad "after a quoted footer (rc $rc)"; echo "$out"; }
+out=$(session-relay send "$A" '!touch bang-ran' 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'nothing was sent' <<<"$out" && ok 'a prompt starting with "!" is refused before the paste' || { bad "bang prompt (rc $rc)"; echo "$out"; }
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)
