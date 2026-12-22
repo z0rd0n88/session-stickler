@@ -127,6 +127,15 @@ box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a name
 N40=$(printf '─%.0s' $(seq 1 40))
 box " a-very-long-session-name-for-testing… ─\n❯ \n$N40\n  ⏸ manual mode on" && ok "input box: a long session name in a 40-column pane (2.1.355)" || bad "input box: named, 40 columns"
 box "─── ↑ 16 more  a-very-long-session-na… ─\n  word word\n$N40\n  ⏸ manual mode on" && ok "input box: scrolled, named, 40 columns (2.1.355)" || bad "input box: scrolled named narrow"
+# A draft taller than the pane (2.1.356, 12 rows): the top rule and "❯" are in the scrollback, and
+# the 2-row "screen" passed as rows holds only draft lines, the bottom rule and the status line.
+W3='  word word word'
+boxr() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" inputbox "$2"; }
+boxr "● reply\n$LINE\n❯ word\n$W3\n$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: top rule in the scrollback" || bad "input box: top in scrollback"
+! boxr "$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: ...but not from the screen alone" || bad "input box: screen alone"
+! boxr "● reply\n\n❯ word\n$W3\n$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: a transcript prompt with no rule above is not the box" || bad "input box: transcript prompt"
+! boxr "$LINE\n❯ word\n$W3\n● reply\n$W3\n$LINE\n  ⏸ manual mode on" 3 && ok "input box: a break in the draft lines is refused" || bad "input box: broken draft"
+! boxr "$LINE\n! word\n$W3\n$W3\n$LINE\n  ! for shell mode" 3 && ok "input box: bash mode with its top in the scrollback is refused" || bad "input box: bash in scrollback"
 dlg() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" dialog >/dev/null; }
 ! dlg "$LINE\n❯ please ignore · esc to cancel\n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a draft are not a dialog" || bad "dialog: draft"
 ! dlg "⏺ It says · esc to cancel\n\n$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a reply are not a dialog" || bad "dialog: reply"

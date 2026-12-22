@@ -46,8 +46,12 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 # screen only the lines under it count, so the same words in a reply or a draft are not a dialog.
 # (The input box check needs 2.1.0 or later: older versions draw ">" for "❯".)
 dialog_line() {
-  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | python3 "$LIB/session_panes.py" dialog
+  pane_text | python3 "$LIB/session_panes.py" dialog "$(pane_rows)"
 }
+# pane_text: the screen plus 60 lines of scrollback, where a draft taller than the pane puts the top
+# of the input box. pane_rows: how many of those lines are the screen.
+pane_text() { tm capture-pane -p -S -60 -t "$T_PANE_ID" 2>/dev/null; }
+pane_rows() { tm display-message -p -t "$T_PANE_ID" '#{pane_height}' 2>/dev/null || echo 0; }
 
 # blocked: succeed, with the reason in $dlg, unless Enter is safe to press: no dialog footer AND the
 # normal input box is on screen. A dialog takes Enter as "choose the highlighted option" (on a
@@ -55,7 +59,7 @@ dialog_line() {
 # on a screen it knows; new dialog wording is refused, not missed.
 blocked() {
   dlg=$(dialog_line) && { dlg="showing a dialog (${dlg#"${dlg%%[![:space:]]*}"})"; return 0; }
-  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | python3 "$LIB/session_panes.py" inputbox && return 1
+  pane_text | python3 "$LIB/session_panes.py" inputbox "$(pane_rows)" && return 1
   dlg="showing a screen with no input box (a dialog this version does not know?)"
 }
 
