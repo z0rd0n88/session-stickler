@@ -8,7 +8,7 @@ Both accounts already share everything local: the desktop switcher and `/login` 
 
 **Phase 1, Swap Guard (`session-twin`).** A SessionStart hook reads `oauthAccount.emailAddress` from `~/.claude.json` and compares it with the last email it saw. When the account has changed, it tells Claude to run `/account-twin`. That skill lists the current account's claude.ai skills, plugins, connectors, routines and artifacts (all five can be listed from inside a session, confirmed 2026-12-05) and commits `inventory/<email>.json`. It then diffs against the other account's file. Plugins from your own z0rd0nlander marketplace get a one-click install card. Connectors are reported as "sign in here". Anything that exists on only one account is flagged as "move to neutral ground". The queue is GitHub issues with a `queue` label, which needs no new system.
 
-**Phase 2, Overflow Worker.** Instead of switching your main session, `session-switcher` starts a child session logged in as gmail and hands it a brief from the queue, so both accounts run at once. This needs two simultaneous logins, which means two config dirs. That was the retired cc2 setup, so first find out why it was retired.
+**Phase 2, Overflow Worker.** Instead of switching your main session, `session-switcher` starts a child session logged in as gmail and hands it a brief from the queue, so both accounts run at once. This needs two simultaneous logins, which means two config dirs. First check that two logins at once are stable.
 
 Both phases live in `session-stickler` as a fourth tool, `session-twin`, next to `session-switcher`, `session-relay` and `session-airspace`.
 
@@ -17,7 +17,7 @@ Both phases live in `session-stickler` as a fourth tool, `session-twin`, next to
 - [ ] Plugins from the z0rd0nlander marketplace install on the personal gmail account. Test: one install card on gmail.
 - [ ] The desktop switcher updates `~/.claude.json` `oauthAccount.emailAddress` the same way `/login` does. Test: switch in the desktop app, read the field.
 - [ ] The 13 UUID-named org plugins are vistamarkets-only. Test: the gmail inventory. If they are, the diff marks them "expected, org-only".
-- [ ] (Phase 2) Two concurrent logins on one machine are stable. Test: find out why cc2 was retired before writing code.
+- [ ] (Phase 2) Two concurrent logins on one machine are stable. Test: run both logins side by side before writing code.
 - [ ] Anthropic's consumer terms allow a second personal account used as overflow. Test: read the terms before investing in Phase 2.
 
 ## MVP Scope
@@ -40,6 +40,5 @@ Done when: you switch to gmail mid-week, the first session shows "N gaps", one c
 - **Syncing the local layer.** It is already shared through `~/.claude`.
 
 ## Open Questions
-- Why was the cc2 profile (`CLAUDE_CONFIG_DIR=/home/alex/.claude-cc2`) retired? This decides whether Phase 2 is possible.
 - Should inventories live in the session-stickler repo, or in ClaudeConfig, which already holds the account-wide config?
 - Queue repo: `z0rd0n88/Ideas` or a dedicated one?
