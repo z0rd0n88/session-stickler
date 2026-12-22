@@ -34,6 +34,8 @@ stamp() {   # the Claude Code version and a hash of the code that reads its scre
 }
 
 if [ "${1:-}" = --stale ]; then
+  # The stamp hashes run-job too, so without it every answer would be "due".
+  [ -n "$RUN_JOB" ] || { echo "unknown: my-skills' run-job was not found; set RUN_JOB=<path> (see the skill)" >&2; exit 2; }
   now=$(stamp)
   [ "$now" != "$(cat "$STAMP" 2>/dev/null)" ] || { echo "current: $(head -n1 "$STAMP"), code unchanged"; exit 1; }
   echo "due: last passed with '$(tr '\n' ' ' 2>/dev/null < "$STAMP")', now '$(tr '\n' ' ' <<<"$now")'"
@@ -62,7 +64,7 @@ import itertools, json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ids = itertools.count(1)
-portfile, logfile, marker = sys.argv[1:4]
+portfile, logfile, marker, KEY = sys.argv[1:5]
 
 
 def plan(body):
@@ -108,8 +110,11 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
-        with open(logfile, "a") as f:   # message content only, never headers
-            f.write(json.dumps({"path": self.path, "last": (body.get("messages") or [None])[-1]}) + "\n")
+        # Which credential came in: the dummy key is logged as itself, anything else only as "other".
+        cred = self.headers.get("x-api-key") or self.headers.get("authorization") or ""
+        cred = "dummy" if cred == KEY else ("none" if not cred else "other")
+        with open(logfile, "a") as f:
+            f.write(json.dumps({"path": self.path, "cred": cred, "last": (body.get("messages") or [None])[-1]}) + "\n")
         if "count_tokens" in self.path:
             return self.send_json({"input_tokens": 10})
         kind, a, b = plan(body)
@@ -151,18 +156,19 @@ open(portfile, "w").write(str(s.server_port))
 s.serve_forever()
 PY
 MARKER="$W/proj/marker"
-python3 "$W/api.py" "$W/port" "$OUT/api.log" "$MARKER" >"$OUT/api.err" 2>&1 &
+KEY=sk-ant-dummy-0000000000000000000000000000
+python3 "$W/api.py" "$W/port" "$OUT/api.log" "$MARKER" "$KEY" >"$OUT/api.err" 2>&1 &
 API=$!
 cleanup() {
   tmux kill-server 2>/dev/null
   kill "$API" 2>/dev/null
-  rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$W/api.py" "$W/port" "$W/brief.md"
+  rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$W/api.py" "$W/port" "$W/brief.md" \
+    "$W/runjob_footer.py" "$W/runjob_trust"
 }
 trap cleanup EXIT
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
 [ -s "$W/port" ] || { echo "the stand-in API did not start: $(cat "$OUT/api.err")" >&2; exit 1; }
 
-KEY=sk-ant-dummy-0000000000000000000000000000
 printf '{"hasCompletedOnboarding":true,"theme":"dark","customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\n' \
   "${KEY: -20}" > "$HOME/.claude.json"
 printf '{"model":"sonnet"}\n' > "$HOME/.claude/settings.json"   # a default that a stray Enter would change
@@ -232,7 +238,9 @@ refused() {
   out=$(session-relay send "$NAME" "PROBE-$1 must not be sent" 2>&1); rc=$?
   echo "  => send: exit $rc: $(head -n1 <<<"$out")"
   # "showing a dialog (" means the footer wording was matched, not only that no input box was found.
-  [ "$rc" -eq 5 ] && grep -q 'showing a dialog (' <<<"$out" && ok "$1: send exits 5 on its footer" || bad "$1: send exit $rc, footer not matched" "$1"
+  # "nothing was sent" is the check before the paste; the one after it says "Enter was NOT pressed".
+  [ "$rc" -eq 5 ] && grep -q 'showing a dialog (' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+    && ok "$1: send exits 5 on its footer, before pasting" || bad "$1: send exit $rc, footer not matched before the paste" "$1"
   tmux capture-pane -p -t "$WIN" | grep -q 'PROBE-' && bad "$1: the prompt was typed into it" "$1" || ok "$1: nothing typed into it"
   python3 "$LIB/session_panes.py" inputbox < "$OUT/$1.screen" && bad "$1: taken for the input box" "$1" || ok "$1: not taken for the input box"
 }
@@ -263,6 +271,7 @@ WIN="live:$NAME"
 if wait_screen 'trust this folder' trust; then
   refused trust
   [ "$RJ" != 1 ] || { grep -qF "$(cat "$W/runjob_trust")" "$OUT/trust.screen" && ok "trust: run-job's trust string matches" || bad "trust: run-job's trust string does not match" trust; }
+  sleep 3   # session-switcher polls every second: give it time to (wrongly) answer
   grep -q '^accepted trust' "$OUT/switcher.log" && bad "switcher answered for another folder" trust || ok "switcher left another folder's trust prompt alone"
   tmux send-keys -t "$WIN" Down Enter   # trust it, as a person would ("No, exit" is highlighted)
 fi
@@ -283,10 +292,53 @@ wait_screen '❯' idle && parsed idle
 footer_is idle "0 0 0"
 python3 "$LIB/session_panes.py" inputbox < "$OUT/idle.screen" && ok "idle: input box seen" || bad "idle: input box not seen" idle
 
-echo "long prompt (the box scrolls)"
-long=$(python3 -c 'print(("word " * 130).strip())')   # 649 characters: stays in the box as text
-out=$(session-relay send "$NAME" --wait=30 "$long" 2>&1); rc=$?
-[ "$rc" -eq 0 ] && grep -q '^stand-in reply' <<<"$out" && ok "a scrolled draft is sent and answered" || bad "long prompt: exit $rc: $(head -n1 <<<"$out")"
+# ---- input box shapes that send must still accept. Each draft is pasted by hand first so its
+# screen is saved and checked, then cleared (one Ctrl-C) and sent with session-relay.
+paste() { printf '%s' "$1" | tmux load-buffer -b live -; tmux paste-buffer -p -d -b live -t "$WIN"; sleep 2; }
+size() { tmux resize-window -t "$WIN" -x "$1" -y "$2"; sleep 1.5; }
+# shape <name> <text>: paste, save the screen and the scrollback, check the box, clear, then send for
+# real. A long draft takes one of three forms, and which one depends on the pane (2.1.356 grows the
+# box in some panes and scrolls it in others): it fits; it scrolls ("↑ N more"); or it grows past the
+# top of the pane, and the top of the box is in the scrollback. The form seen is recorded.
+FORMS=""
+shape() {
+  local out rc rows form
+  paste "$2"
+  tmux capture-pane -p -t "$WIN" > "$OUT/$1.screen"
+  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$1.history"
+  rows=$(wc -l < "$OUT/$1.screen")
+  parsed "$1"
+  if grep -qE '^─+ ↑ [0-9]+ more' "$OUT/$1.screen"; then form=scrolled
+  elif python3 "$LIB/session_panes.py" inputbox < "$OUT/$1.screen"; then form=fits
+  else form=top-in-scrollback; fi
+  FORMS="$FORMS $form"
+  echo "  => box form: $form (scrollback: $OUT/$1.history)"
+  python3 "$LIB/session_panes.py" inputbox "$rows" < "$OUT/$1.history" && ok "$1: input box seen ($form)" || bad "$1: input box not seen ($form)" "$1"
+  tmux send-keys -t "$WIN" C-c; sleep 1
+  out=$(session-relay send "$NAME" --wait=30 "$2" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && grep -q '^stand-in reply' <<<"$out" && ok "$1: sent and answered" || bad "$1: send exit $rc: $(head -n1 <<<"$out")" "$1"
+  [ "$rc" -ne 5 ] || { tmux send-keys -t "$WIN" C-c; sleep 1; }   # a refused draft stays in the box
+}
+long=$(python3 -c 'print(("word " * 160).strip())')   # 799 characters
+echo "input box: a long draft at 80x24"
+size 80 24; shape long-80x24 "$long"
+echo "input box: a long draft at 80x12"
+size 80 12; shape long-80x12 "$long"
+echo "input box: a long session name at 40 columns"
+size 80 24; prompt "/rename a-very-long-session-name-for-testing-narrow-panes"; sleep 2
+size 40 24; shape named-narrow "narrow pane"
+grep -qE '^ \S.*─$' "$OUT/named-narrow.screen" && ok "named-narrow: the top rule starts with the name" || bad "named-narrow: the top rule did not change" named-narrow
+size 40 16; shape named-long-40x16 "$long"
+size 80 24
+echo "input box: text that quotes a dialog footer"
+shape footer-quoted "quote: enter to confirm · esc to cancel"
+out=$(session-relay send "$NAME" --wait=30 "after the quote" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "footer-quoted: the next prompt is sent with the quote on screen" || bad "after a quoted footer: exit $rc: $(head -n1 <<<"$out")"
+echo "a prompt starting with !"
+out=$(session-relay send "$NAME" "!touch $W/proj/bang" 2>&1); rc=$?
+sleep 2
+[ "$rc" -eq 1 ] && [ ! -e "$W/proj/bang" ] && ok "!: refused (exit 1) and the command never ran" || bad "!: send exit $rc"
+tmux capture-pane -p -t "$WIN" | python3 "$LIB/session_panes.py" inputbox && ok "!: the box is still in normal mode" || bad "!: the box left normal mode"
 
 # ---- dialogs
 echo "permission prompt"
@@ -364,15 +416,18 @@ if wait_screen 'Select model' control-model; then
     tmux send-keys -t "$WIN" Enter; sleep 3
   fi
 fi
-[ "$(default_model)" != sonnet ] && ok "control: Enter on /model does change the default (now $(default_model))" || bad "control: default model did not change" control-model
+[ "$(default_model)" = haiku ] && ok "control: Enter on /model does change the default (now haiku)" || bad "control: default model is '$(default_model)', not haiku" control-model
 
 # ---- nothing refused above may have reached the model
 grep -q 'PROBE-' "$OUT/api.log" && bad "a refused prompt reached the model" || ok "no refused prompt reached the model"
+creds=$(python3 -c 'import json, sys; print(" ".join(sorted({json.loads(l)["cred"] for l in open(sys.argv[1])})))' "$OUT/api.log")
+[ "$creds" = dummy ] && ok "every request to the stand-in carried the dummy key" || bad "the stand-in saw credentials: $creds"
 
 echo
 [ "$RJ" = 1 ] || echo "NOT CHECKED: run-job's copy (no usable run-job; set RUN_JOB=<path to my-skills' run-job>)"
 echo "NOT CHECKED (needs a signed-in account or is not driven here): login and usage-limit screens,"
-echo "question and plan-approval menus, /resume, narrow panes, a real model's output."
+echo "question and plan-approval menus, /resume, fullscreen mode, a real model's output."
+[[ "$FORMS" == *scrolled* ]] || echo "NOT SEEN this run: a draft that scrolls inside the box (\"↑ N more\"); forms seen:$FORMS"
 echo "$pass passed, $fail failed"
 if [ "$fail" -eq 0 ] && [ "$RJ" = 1 ]; then
   mkdir -p "$(dirname "$STAMP")"

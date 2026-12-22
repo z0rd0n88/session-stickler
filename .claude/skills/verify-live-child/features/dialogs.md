@@ -10,7 +10,7 @@ Trust prompt, permission prompt, `/model`, "Switch model?", `/config`, `/permiss
 
 ## Driving it with tests/live.sh
 
-A real child is launched by `session-switcher`; `DO-PERMISSION` makes the stand-in ask for a `touch` command; panels are opened with their slash command. Proof: exit 5, no `PROBE-` text in `api.log`, no marker file, `model` still `sonnet`.
+A real child is launched by `session-switcher`; `DO-PERMISSION` makes the stand-in ask for a `touch` command; panels are opened with their slash command. Proof: exit 5 with "nothing was sent" (the check before the paste, not the one after it), no `PROBE-` text in `api.log`, no marker file, `model` still `sonnet`.
 
 ## Gotchas
 
