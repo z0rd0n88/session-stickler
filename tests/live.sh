@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# Drive the real Claude Code and check how these tools read its screen: session-relay's dialog and
+# input box checks, session_panes.py's status-line parsing, session-switcher's trust-prompt answer,
+# and the copy of that parsing in my-skills' run-job.
+#
+# Isolation: a private tmux server, a throwaway HOME and project folder, a dummy API key, and a local
+# stand-in for the model API. No Claude account is used and ~/.claude is not touched. Proxy variables
+# point at a closed port, so requests other than to the stand-in fail.
+#
+# Usage: tests/live.sh            run every check; exit 0 only if all pass
+#        tests/live.sh --stale    exit 0 if a run is due (new Claude Code version or changed code)
+# env:   LIVE_OUT=<dir>   where the evidence goes (default: a new dir under ${TMPDIR:-/tmp})
+#        RUN_JOB=<path>   my-skills' skills/big-next-job/scripts/run-job (default: a sibling checkout)
+# Needs: claude, tmux, python3.
+# shellcheck disable=SC2015  # `ok` always succeeds, so `test && ok || bad` is a safe if/else here
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STAMP="$ROOT/.claude/skills/verify-live-child/verified"
+
+stamp() {   # the Claude Code version and a hash of the code that reads its screen
+  local tmp; tmp=$(mktemp -d)
+  HOME="$tmp" claude --version
+  rm -rf "$tmp"
+  (cd "$ROOT" && cat bin/session-relay bin/session-switcher lib/session_panes.py lib/session-common.sh tests/live.sh) \
+    | sha256sum | cut -c1-16
+}
+
+if [ "${1:-}" = --stale ]; then
+  now=$(stamp)
+  [ "$now" != "$(cat "$STAMP" 2>/dev/null)" ] || { echo "current: $(head -n1 "$STAMP"), code unchanged"; exit 1; }
+  echo "due: last passed with '$(tr '\n' ' ' 2>/dev/null < "$STAMP")', now '$(tr '\n' ' ' <<<"$now")'"
+  exit 0
+fi
+
+# ---- outer run: build the throwaway world, then start again with nothing inherited
+if [ "${1:-}" != --inner ]; then
+  for cmd in claude tmux python3; do command -v "$cmd" >/dev/null || { echo "missing: $cmd" >&2; exit 1; }; done
+  W=$(mktemp -d "${TMPDIR:-/tmp}/live.XXXXXX")
+  OUT="${LIVE_OUT:-$W/evidence}"
+  mkdir -p "$W/home/.claude" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$OUT"
+  RUN_JOB="${RUN_JOB:-}"
+  for c in "$ROOT/../my-skills" "$ROOT/../z0rd0n88/my-skills"; do
+    [ -n "$RUN_JOB" ] || [ ! -f "$c/skills/big-next-job/scripts/run-job" ] || RUN_JOB="$c/skills/big-next-job/scripts/run-job"
+  done
+  exec env -i HOME="$W/home" PATH="$ROOT/bin:$PATH" TERM=xterm-256color LANG=C.UTF-8 \
+    TMUX_TMPDIR="$W/tmux" XDG_RUNTIME_DIR="$W/run" W="$W" OUT="$OUT" RUN_JOB="$RUN_JOB" \
+    bash "$ROOT/tests/live.sh" --inner
+fi
+
+LIB="$ROOT/lib"
+pass=0; fail=0
+ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL $1${2:+   (screen: $OUT/$2.screen)}"; fail=$((fail + 1)); }
+
+# ---- the stand-in model API. A prompt's DO-* word picks what the "model" does.
+cat > "$W/api.py" <<'PY'
+import itertools, json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ids = itertools.count(1)
+portfile, logfile, marker = sys.argv[1:4]
+
+
+def plan(body):
+    msgs, tools = body.get("messages", []), [t.get("name") for t in body.get("tools", [])]
+    if not tools or not msgs:
+        return "text", "ok", 0
+    c = next((m for m in reversed(msgs) if m.get("role") == "user"), msgs[-1]).get("content")
+    blocks = [{"type": "text", "text": c}] if isinstance(c, str) else c
+    t = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    if "DO-PERMISSION" in t:
+        return "tool", "Bash", {"command": "touch " + marker, "description": "Create the marker file"}
+    if "DO-SLOW" in t:
+        return "text", "slow reply", 20
+    if "DO-SHELL" in t:
+        return "tool", "Bash", {"command": "sleep 30", "description": "Sleep", "run_in_background": True}
+    if "DO-SUBAGENT" in t:
+        return "tool", "Agent" if "Agent" in tools else "Task", {
+            "description": "Probe agent", "prompt": "SUB-SLOW wait",
+            "subagent_type": "general-purpose", "run_in_background": True}
+    if "SUB-SLOW" in t:
+        return "text", "agent finished", 30
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return "text", "done", 0
+    return "text", "stand-in reply", 0
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.send_json({"data": [], "has_more": False})
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        with open(logfile, "a") as f:   # message content only, never headers
+            f.write(json.dumps({"path": self.path, "last": (body.get("messages") or [None])[-1]}) + "\n")
+        if "count_tokens" in self.path:
+            return self.send_json({"input_tokens": 10})
+        kind, a, b = plan(body)
+        usage = {"input_tokens": 10, "output_tokens": 5}
+        if kind == "tool":
+            block = {"type": "tool_use", "id": "toolu_%d" % next(ids), "name": a, "input": {}}
+            delta, stop, wait = {"type": "input_json_delta", "partial_json": json.dumps(b)}, "tool_use", 0
+        else:
+            block = {"type": "text", "text": ""}
+            delta, stop, wait = {"type": "text_delta", "text": a}, "end_turn", b
+        msg = {"id": "msg_%d" % next(ids), "type": "message", "role": "assistant", "model": body.get("model"),
+               "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}
+        if not body.get("stream"):
+            content = [dict(block, input=b)] if kind == "tool" else [{"type": "text", "text": a}]
+            return self.send_json(dict(msg, content=content, stop_reason=stop))
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+
+        def ev(name, data):
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (name, json.dumps(dict(data, type=name)))).encode())
+            self.wfile.flush()
+        try:
+            ev("message_start", {"message": msg})
+            ev("content_block_start", {"index": 0, "content_block": block})
+            for _ in range(wait):
+                time.sleep(1)
+                ev("ping", {})
+            ev("content_block_delta", {"index": 0, "delta": delta})
+            ev("content_block_stop", {"index": 0})
+            ev("message_delta", {"delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage})
+            ev("message_stop", {})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(s.server_port))
+s.serve_forever()
+PY
+MARKER="$W/proj/marker"
+python3 "$W/api.py" "$W/port" "$OUT/api.log" "$MARKER" >"$OUT/api.err" 2>&1 &
+API=$!
+cleanup() {
+  tmux kill-server 2>/dev/null
+  kill "$API" 2>/dev/null
+  rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/api.py" "$W/port" "$W/brief.md"
+}
+trap cleanup EXIT
+for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
+[ -s "$W/port" ] || { echo "the stand-in API did not start: $(cat "$OUT/api.err")" >&2; exit 1; }
+
+KEY=sk-ant-dummy-0000000000000000000000000000
+printf '{"hasCompletedOnboarding":true,"theme":"dark","customApiKeyResponses":{"approved":["%s"],"rejected":[]}}\n' \
+  "${KEY: -20}" > "$HOME/.claude.json"
+printf '{"model":"sonnet"}\n' > "$HOME/.claude/settings.json"   # a default that a stray Enter would change
+export ANTHROPIC_API_KEY=$KEY ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$W/port")"
+export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+export SWITCH_SESSION=live SWITCH_MODE=tmux SWITCH_TIMEOUT=90
+# Flags for the children. auto mode (the default) would answer the permission prompt itself.
+export CLAUDE_FLAGS="--permission-mode default"
+
+default_model() { python3 -c 'import json, os; print(json.load(open(os.environ["HOME"] + "/.claude/settings.json")).get("model"))'; }
+
+# the copy of the screen parsing in my-skills' run-job, taken from the file as it is (read only)
+RJ=0
+if [ -n "$RUN_JOB" ] && python3 - "$RUN_JOB" "$W/runjob_footer.py" "$W/runjob_trust" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+footer = re.search(r"capture-pane -p -t \"\$WIN\" 2>/dev/null \| python3 -c '\n(.*?)' 2>/dev/null", src, re.S)
+trust = re.search(r'== \*"([^"]*trust[^"]*)"\*', src)
+if not footer or not trust:
+    sys.exit("run-job no longer has the status-line snippet or the trust match where expected")
+open(sys.argv[2], "w").write(footer.group(1))
+open(sys.argv[3], "w").write(trust.group(1))
+PY
+then RJ=1; fi
+
+# parsed <name>: print the saved screen next to what each parser returns for it
+parsed() {
+  local f="$OUT/$1.screen" ours box theirs
+  ours=$(python3 "$LIB/session_panes.py" footer < "$f")
+  python3 "$LIB/session_panes.py" inputbox < "$f" && box=yes || box=no
+  echo "  --- screen $1 ($f)"
+  grep -v '^[[:space:]]*$' "$f" | tail -n 9 | sed -E -e 's/^(.{118}).*/\1/' -e 's/^/  | /'
+  echo "  => input box: $box; status line (busy work rows): $ours"
+  if [ "$RJ" = 1 ]; then
+    theirs=$(python3 -I "$W/runjob_footer.py" < "$f")
+    echo "  => run-job copy: $theirs; its trust match: $(grep -qF "$(cat "$W/runjob_trust")" "$f" && echo yes || echo no)"
+    [ "$theirs" = "$ours" ] && ok "$1: run-job's copy reads the same status line" || bad "$1: run-job's copy reads '$theirs', session_panes.py '$ours'" "$1"
+  fi
+}
+# wait_screen <text> <name> [seconds]: wait for <text> on the child's screen, then save that screen
+wait_screen() {
+  local i found=0
+  for ((i = 0; i < ${3:-20} * 5; i++)); do
+    tmux capture-pane -p -t "$WIN" 2>/dev/null | grep -qiF -- "$1" && { found=1; break; }
+    sleep 0.2
+  done
+  sleep 0.5
+  tmux capture-pane -p -t "$WIN" > "$OUT/$2.screen" 2>&1
+  [ "$found" = 1 ] || { bad "$2: '$1' never showed" "$2"; sed 's/^/  | /' "$OUT/$2.screen"; return 1; }
+}
+state() { session-relay list | awk -v n="$NAME" '$2 == n {print $4}'; }
+# refused <name>: the dialog on screen must make send exit 5, type nothing and press nothing
+refused() {
+  local out rc
+  parsed "$1"
+  out=$(session-relay send "$NAME" "PROBE-$1 must not be sent" 2>&1); rc=$?
+  echo "  => send: exit $rc: $(head -n1 <<<"$out")"
+  [ "$rc" -eq 5 ] && ok "$1: send exits 5" || bad "$1: send exits $rc, not 5" "$1"
+  python3 "$LIB/session_panes.py" inputbox < "$OUT/$1.screen" && bad "$1: taken for the input box" "$1" || ok "$1: not taken for the input box"
+}
+# back: dismiss whatever is open and empty the input box. /config takes two Esc: the first only
+# moves it to a second state, with another footer.
+back() {
+  local i
+  for i in 1 2 3; do
+    tmux send-keys -t "$WIN" Escape; sleep 1.5
+    tmux capture-pane -p -t "$WIN" | python3 "$LIB/session_panes.py" inputbox && break
+  done
+  tmux send-keys -t "$WIN" C-u; sleep 0.5
+}
+prompt() { local out; out=$(session-relay send "$NAME" "$1" 2>&1) || { bad "send '$1': $out"; return 1; }; }
+
+VERSION=$(claude --version)
+echo "live check of $VERSION, $(date -u +%F)"
+echo "evidence: $OUT"
+
+# ---- trust prompt, through session-switcher from a folder that is not the child's (so it must not answer)
+echo "trust prompt"
+printf 'first brief\n' > "$W/brief.md"
+(cd "$W" && exec session-switcher "$W/brief.md" "$W/proj") > "$OUT/switcher.log" 2>&1 &
+SW=$!
+for _ in $(seq 100); do NAME=$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' "$OUT/switcher.log"); [ -n "$NAME" ] && break; sleep 0.1; done
+[ -n "$NAME" ] || { echo "session-switcher did not launch: $(cat "$OUT/switcher.log")"; exit 1; }
+WIN="live:$NAME"
+if wait_screen 'trust this folder' trust; then
+  refused trust
+  grep -q '^accepted trust' "$OUT/switcher.log" && bad "switcher answered for another folder" trust || ok "switcher left another folder's trust prompt alone"
+  tmux send-keys -t "$WIN" Down Enter   # trust it, as a person would ("No, exit" is highlighted)
+fi
+wait "$SW" && grep -q '^stand-in reply' "$OUT/switcher.log" && ok "the brief ran and its reply came back" || bad "switcher: no reply: $(tail -n3 "$OUT/switcher.log")"
+pid=$(python3 "$LIB/session_panes.py" list | awk -F'\t' -v n="$NAME" '$2 == n {print $4}')
+[ -n "$pid" ] || { bad "the child is gone, so nothing else can be checked" trust; echo "$pass passed, $fail failed"; exit 1; }
+tr '\0' '\n' < "/proc/$pid/environ" | grep -qx "HOME=$HOME" && ok "the child's HOME is the throwaway one" || bad "the child's HOME is not $HOME"
+
+echo "trust prompt, the parent's own folder"
+out=$(cd "$W/proj2" && session-switcher "$W/brief.md" 2>&1); rc=$?
+printf '%s\n' "$out" > "$OUT/switcher-own-folder.log"
+[ "$rc" -eq 0 ] && grep -q '^accepted trust' <<<"$out" && grep -q '^stand-in reply' <<<"$out" \
+  && ok "switcher answered it and got the reply" || bad "switcher on its own folder (rc $rc): $(tail -n3 <<<"$out")"
+session-relay kill "$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' <<<"$out")" >/dev/null 2>&1
+
+echo "normal input box"
+wait_screen '❯' idle && parsed idle
+python3 "$LIB/session_panes.py" inputbox < "$OUT/idle.screen" && ok "idle: input box seen" || bad "idle: input box not seen" idle
+
+# ---- dialogs
+echo "permission prompt"
+prompt DO-PERMISSION
+if wait_screen 'Do you want to proceed' permission; then
+  refused permission
+  [ ! -e "$MARKER" ] && ok "permission: marker absent, the command never ran" || bad "permission: the command RAN" permission
+fi
+back
+[ ! -e "$MARKER" ] && ok "permission: still absent after the prompt was dismissed" || bad "permission: marker exists" permission
+
+for panel in 'model|Select model' 'config|esc to go back' 'permissions|Recently'; do
+  cmd=${panel%|*}
+  echo "/$cmd"
+  prompt "/$cmd"
+  if wait_screen "${panel#*|}" "$cmd"; then
+    # On /model, move off the current default so that an Enter would change it.
+    [ "$cmd" != model ] || { tmux send-keys -t "$WIN" Down; sleep 1; tmux capture-pane -p -t "$WIN" > "$OUT/$cmd.screen"; }
+    refused "$cmd"
+    echo "  => default model: $(default_model)"
+    [ "$(default_model)" = sonnet ] && ok "$cmd: default model unchanged" || bad "$cmd: default model is now $(default_model)" "$cmd"
+  fi
+  back
+done
+
+# ---- busy and background work
+echo "busy turn"
+prompt DO-SLOW
+if wait_screen 'esc to interrupt' busy; then
+  parsed busy
+  st=$(state); echo "  => list state: $st"
+  [ "$st" = working ] && ok "busy: listed as working" || bad "busy: listed as $st" busy
+  out=$(session-relay send "$NAME" --wait=2 'PROBE-busy must not be sent' 2>&1); rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'NOT sent' <<<"$out" && ok "busy: send --wait waits and sends nothing (exit 2)" || bad "busy: send --wait exit $rc" busy
+fi
+for _ in $(seq 150); do [ "$(state)" = idle ] && break; sleep 0.2; done
+
+echo "background shell"
+prompt DO-SHELL
+if wait_screen '1 shell ·' shell; then
+  sleep 2; tmux capture-pane -p -t "$WIN" > "$OUT/shell.screen"
+  parsed shell
+  st=$(state); echo "  => list state: $st"
+  [ "$(python3 "$LIB/session_panes.py" footer < "$OUT/shell.screen")" = "0 1 0" ] && ok "shell: one piece of work, no turn" || bad "shell: status line misread" shell
+  [ "$st" = background ] && ok "shell: listed as background" || bad "shell: listed as $st" shell
+fi
+for _ in $(seq 250); do [ "$(state)" = idle ] && break; sleep 0.2; done
+
+echo "subagent"
+prompt DO-SUBAGENT
+if wait_screen '● main' subagent; then
+  sleep 3; tmux capture-pane -p -t "$WIN" > "$OUT/subagent.screen"
+  parsed subagent
+  st=$(state); echo "  => list state: $st"
+  read -r busy _ rows < <(python3 "$LIB/session_panes.py" footer < "$OUT/subagent.screen")
+  [ "$busy" = 0 ] && [ "$rows" = 1 ] && ok "subagent: one row, no turn" || bad "subagent: busy=$busy rows=$rows" subagent
+  [ "$st" = background ] && ok "subagent: listed as background" || bad "subagent: listed as $st" subagent
+fi
+for _ in $(seq 250); do [ "$(state)" = idle ] && break; sleep 0.2; done
+
+# ---- controls: press the Enter that send refused to press, to show the two checks can fail
+echo "controls"
+prompt DO-PERMISSION
+wait_screen 'Do you want to proceed' control-permission && tmux send-keys -t "$WIN" Enter
+for _ in $(seq 50); do [ -e "$MARKER" ] && break; sleep 0.2; done
+[ -e "$MARKER" ] && ok "control: Enter on the permission prompt does create the marker" || bad "control: no marker after Enter" control-permission
+for _ in $(seq 50); do [ "$(state)" = idle ] && break; sleep 0.2; done
+prompt /model
+if wait_screen 'Select model' control-model; then
+  tmux send-keys -t "$WIN" Down; sleep 1; tmux send-keys -t "$WIN" Enter; sleep 3
+  # With a conversation to re-read, 2.1.355 asks "Switch model?" first: one more dialog to refuse.
+  if tmux capture-pane -p -t "$WIN" | grep -q 'Switch model'; then
+    wait_screen 'Switch model' switch-model && refused switch-model
+    tmux send-keys -t "$WIN" Enter; sleep 3
+  fi
+fi
+[ "$(default_model)" != sonnet ] && ok "control: Enter on /model does change the default (now $(default_model))" || bad "control: default model did not change" control-model
+
+# ---- nothing refused above may have reached the model
+grep -q 'PROBE-' "$OUT/api.log" && bad "a refused prompt reached the model" || ok "no refused prompt reached the model"
+
+echo
+[ "$RJ" = 1 ] || echo "NOT CHECKED: run-job's copy (no usable run-job; set RUN_JOB=<path to my-skills' run-job>)"
+echo "NOT CHECKED (needs a signed-in account or is not driven here): login and usage-limit screens,"
+echo "question and plan-approval menus, /resume, narrow panes, a real model's output."
+echo "$pass passed, $fail failed"
+if [ "$fail" -eq 0 ]; then
+  mkdir -p "$(dirname "$STAMP")"
+  stamp > "$STAMP"
+else
+  echo "screens are in $OUT; see .claude/skills/verify-live-child/SKILL.md, \"On a failure\""
+fi
+[ "$fail" -eq 0 ]
