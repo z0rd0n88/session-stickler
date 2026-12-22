@@ -4,7 +4,7 @@
 
 > The repository is **session-stickler**. Its handoff command keeps the name `session-switcher`, alongside `session-relay` and `session-airspace`.
 
-**How this differs from Agent Armada (a separate, private repo):** session-stickler is the plumbing: it runs Claude Code sessions and passes messages between them. Agent Armada is the agents, such as a watcher that reads job logs and files issues. The agents are meant to use this plumbing, but today they run without it. A session board is [designed](docs/ideas/session-board.md) and not built yet.
+**How this differs from Agent Armada (a separate, private repo):** session-stickler is the plumbing: it runs Claude Code sessions and passes messages between them. Agent Armada is the agents, such as a watcher that reads job logs and files issues. The agents are meant to use this plumbing, but today they run without it. [`session-board`](bin/session-board) lists the sessions on one computer; cloud sessions are not on it yet.
 
 ![Bash](https://img.shields.io/badge/bash-strict%20mode-4EAA25?logo=gnubash&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-informational?logo=linux&logoColor=white)
@@ -49,6 +49,7 @@ sent to handoff:1 (sw-Xa91Qd): Now run the tests and summarise failures
 |---|---|---|
 | [`bin/session-switcher`](bin/session-switcher) | Start a new Claude Code session in tmux with a brief, wait for its first turn, and print the reply. From Claude Desktop it opens the child in Desktop instead (no reply back) | `session-switcher <brief.md> [workdir]`<br>env: `CLAUDE_FLAGS`, `SWITCH_TIMEOUT` (180s), `SWITCH_SESSION` (`handoff`), `SWITCH_MODE` (`desktop`/`tmux`), `SWITCH_RAM_WARN` (85), `SWITCH_ALLOW_TEMP` |
 | [`bin/session-relay`](bin/session-relay) | See and steer child sessions without a TTY or `tmux attach` | `list` · `send <target> [--wait[=SECS]] [--force] "<prompt>"` · `last <target>` · `read <target> [lines=25]` · `kill <target>` |
+| [`bin/session-board`](bin/session-board) | Show every Claude Code session on this computer, whichever account it runs on, the ones waiting on you first. Show-only | `session-board [--all] [--json]`<br>env: `BOARD_ACCOUNTS` (`~/.config/session-board/accounts`) |
 | [`bin/session-airspace`](bin/session-airspace) | Hold the largest children under memory pressure and release them when memory frees up | `status` · `hold [--force] <target>` · `release <target>` · `guard [--threshold 85] [--interval 5] [--once]` |
 
 A `<target>` is the TARGET column of `session-relay list`: `session:index` on the default tmux server, or `socket/session:index` on another one (a blast-off child is `blast-off-<job>/job-<job>:3`). The window name `session-switcher` prints (`sw-Xa91Qd`) and a bare window index in `$SWITCH_SESSION` (default server only) also work. `session-relay` and `session-airspace` find children in **every** session on **every** tmux server you own (each socket in `${TMUX_TMPDIR:-/tmp}/tmux-$UID/`) by their return channel (`claude --settings <dir>/settings.json`), so children of big-next-job's `run-job` (its private `tmux -L run-job-<name>` servers, or `job-*` sessions in older versions) and of [blast-off](https://github.com/z0rd0n88/blast-off) (its private `tmux -L blast-off-<job>` servers) show up next to handoffs. The RUNNER column says which tool started each one. Nothing else on the machine can be targeted: a typo or a stray PID is refused.
@@ -118,6 +119,24 @@ flowchart LR
 - **`session-relay`** reads each child's `done.json`, the same `Stop` event `session-switcher` waits on, and `failed.json`, which blast-off's `StopFailure` hook writes when an API error ends a turn. `list` shows one line per child: target, runner, state (`starting`, `working`, `background`, `idle`, `failed`, `held`; `background` means the turn ended but work it started in the background, a shell, a monitor or a subagent, still runs, and Claude Code starts a new turn when it finishes), memory, age, time since its last activity, and its last reply (or the failure). A child reads `working` while Claude Code's `esc to interrupt` footer is on its screen (read from its own server and pane), or for the first few seconds after its transcript changes with no `Stop` event since (a turn starting, before the footer is drawn). So a turn that starts within a second of the last one is not shown `idle`, and a slash command such as `/model`, which writes to the transcript but fires no `Stop`, does not leave it `working`. `send` pastes the prompt with `tmux paste-buffer -p` (bracketed paste) and then presses Enter, so a multi-line prompt arrives as one message and words like `Enter` or `C-c` arrive as text. With `--wait`, a busy child is waited out first (its state, plus Claude Code's `esc to interrupt` footer), then the prompt is sent and `send` blocks until the next `Stop` (or `StopFailure`) event and prints the reply, so the reply is always to this prompt. A turn that ends with work still running in the background (a shell, a monitor or a subagent) is followed through to the turn Claude starts when that work finishes, whose reply is the one printed; background work that never ends (a dev server) is capped by the `--wait` deadline, and `send` then prints the reply so far and exits `2`; work left running by earlier prompts doesn't count. While a subagent from an earlier prompt is still running, its work and this prompt's can't be told apart in the status line (subagents have no process to tell them by), so only surely new work is waited on (a new subagent row, or a new Bash-tool shell once no subagent row shows), and the reply ends with a note saying so. Background work is read from Claude Code's status line under the input box (`· 1 shell ·`, `· 1 shell, 1 monitor ·`, or `· 3 background tasks ·` while a subagent runs; shown during a turn too and never for a foreground command), from the `◯` subagent rows under it, and from the process tree between turns (Bash-tool shells, whose argv sources `.claude/shell-snapshots/snapshot-*`). A subagent's own foreground commands look the same in the tree, so the tree is not read while a subagent row shows (the row is counted anyway). It exits `2` on timeout, saying whether the prompt was sent. `last` prints the latest full reply, `read` the pane including scrollback, and `kill` closes the child's pane (and with it the window, unless you split another pane into it), resumes a held child first, and waits for `claude` to exit.
 - **`session-airspace`** uses the airspace metaphor. A child whose `claude` is in state `T` is **HOLDING**; anything else is **FLYING**. `hold` stops `claude` and every process under it (Bash-tool commands, MCP servers), parents first; `release` resumes them, children first. `guard` gets system RAM from `MemTotal − MemAvailable`. At or above the threshold, it holds the flying child with the largest total RSS, but always leaves one child flying so the fleet keeps moving. At 10 points or more below the threshold, it releases one child it held itself; a hold you placed by hand stays until you release it. However it stops (`Ctrl-C`, `SIGTERM`, a hangup or an error), it releases its own holds; only `SIGKILL` can strand one. It takes at most one action per tick, and the 10-point gap keeps it from flapping. Children launched before the wrapped-launch change cannot be held; `status` marks them `not holdable`.
 
+### The board
+
+```console
+$ session-board
+ACCOUNT  STATE         AGE  FOLDER              TITLE
+work     needs you     12m  shop                Fix order rounding  (permission prompt)
+home     working        1m  phone-cards         Phone cards phase 4  [handoff:1]
+...3c4d  finished    1h30m  notes               Tidy the reading list
+
+1 needs you, 1 working, 1 finished
+```
+
+*Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` fails, the tmux children still show, with an error and exit `1`. `finished` means the last turn ended, not that the work is done.
+
+`claude agents` doesn't say which account a session runs on. The board reads `CLAUDE_CODE_ACCOUNT_UUID` from `/proc/<pid>/environ`: first from the processes the session started, then from the session itself, whose own copy can be left over from whatever launched it. That variable is set by Claude Code but not documented, so an update could remove it. When it can't be read, the account is `?`. To name accounts, put one `<end of the account id> <name>` per line in `~/.config/session-board/accounts`; an unnamed one shows as the last 4 characters of its id.
+
+It covers one computer and one Claude Code folder: accounts that share `~/.claude` all show, cloud sessions don't, and WSL and native Windows each see only their own.
+
 ## Engineering highlights
 
 - **Input is checked before anything starts.** `session-switcher` refuses a brief that is missing or empty, or whose first byte is `-`. Such a brief would reach `claude` as a flag rather than a prompt. It also confirms that `claude` and `tmux` are on `PATH` before creating any state.
@@ -143,7 +162,7 @@ export PATH="$HOME/session-stickler/bin:$PATH"       # add to your shell rc
 
 # Optional: let Claude Code discover the skills
 mkdir -p ~/.claude/skills
-for s in session-switcher session-relay session-airspace; do
+for s in session-switcher session-relay session-board session-airspace; do
   ln -s ~/session-stickler/skills/$s ~/.claude/skills/$s
 done
 ```
@@ -197,7 +216,7 @@ session-airspace guard --threshold 90 --once         # a single check at 90%, th
 tests/smoke.sh      # 111 checks; prints "111 passed, 0 failed"
 ```
 
-It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. It covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
+It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. `tests/board-smoke.sh` tests `session-board` the same way, with made-up sessions and account ids. The smoke test covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
 
 ## Skills
 
@@ -205,6 +224,7 @@ It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claud
 |---|---|---|
 | [`session-switcher`](skills/session-switcher/SKILL.md) | "hand this off", "start a new session with this", "switch sessions" | write a self-contained brief, launch, and pass the child's reply on to the user |
 | [`session-relay`](skills/session-relay/SKILL.md) | checking on or following up with a handed-off session, including from Claude Desktop | list children, send a follow-up and wait for the reply, read, close |
+| [`session-board`](skills/session-board/SKILL.md) | "what's running", "which sessions need me", "which account is that on" | show the table, lead with what waits on the user |
 | [`session-airspace`](skills/session-airspace/SKILL.md) | high RAM with parallel sessions, or "pause / resume that session" | inspect states, hold, release, or run the guard |
 
 ## Security considerations
@@ -225,16 +245,20 @@ session-stickler/
 ├── bin/
 │   ├── session-switcher      # spawn a child session, return its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions
+│   ├── session-board         # every session on this computer, waiting ones first
 │   └── session-airspace      # RAM monitor + SIGSTOP/SIGCONT holding patterns
 ├── lib/
+│   ├── session_board.py      # the board's rows, accounts and table
 │   ├── session_panes.py      # finds Claude children in tmux, process trees, RAM, done.json
 │   └── session-common.sh     # target resolution and hold/release, shared by relay and airspace
 ├── tests/
+│   ├── board-smoke.sh        # session-board checks (tmux + python3, no account)
 │   ├── smoke.sh              # 111 checks across all three tools (tmux + python3, no account)
 │   └── fake-bin/claude       # stand-in claude that answers "echo: <prompt>" and fires the Stop hook
 ├── skills/
 │   ├── session-switcher/SKILL.md
 │   ├── session-relay/SKILL.md
+│   ├── session-board/SKILL.md
 │   └── session-airspace/SKILL.md
 ├── docs/ideas/
 │   ├── session-board.md              # design handoff: board, child inbox, native --bg spike
@@ -245,7 +269,7 @@ session-stickler/
 
 ## Roadmap (designed, not built)
 
-[`docs/ideas/session-board.md`](docs/ideas/session-board.md) plans the next step. A short spike will test whether Claude Code's native `--bg` background sessions can replace the tmux layer. Then comes a one-line-per-session board (`session-relay list` is a first version of it), and a child-to-parent inbox written by the `Stop` hook, which removes the blocking wait. [`docs/ideas/session-management-nebula.md`](docs/ideas/session-management-nebula.md) ranks further candidates, led by `session-worktree`, which would give each child its own git worktree. `session-airspace` and `session-relay` came out of the same exploration.
+[`docs/ideas/session-board.md`](docs/ideas/session-board.md) plans the next step. A short spike will test whether Claude Code's native `--bg` background sessions can replace the tmux layer. The one-line-per-session board it describes is now `session-board`. Then comes a child-to-parent inbox written by the `Stop` hook, which removes the blocking wait. [`docs/ideas/session-management-nebula.md`](docs/ideas/session-management-nebula.md) ranks further candidates, led by `session-worktree`, which would give each child its own git worktree. `session-airspace` and `session-relay` came out of the same exploration.
 
 ## Credits and license
 
