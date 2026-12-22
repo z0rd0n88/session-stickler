@@ -223,10 +223,15 @@ while True:
         break
     if START in line:
         in_paste, line = True, line.replace(START, "")
+    if "POPUP-ON-PASTE" in line:   # a dialog that opens while a prompt is being pasted
+        with draw_lock:
+            dialog = [" Do you want to proceed?", " ❯ 1. Yes", "", " tab to amend · esc to cancel"]
+            draw()
     if END in line:
         in_paste, line = False, line.replace(END, "")
     pending += line
     if not in_paste and pending.strip():
+        dialog = None
         answer(pending.strip("\n"))
         pending = ""
 helper.kill()

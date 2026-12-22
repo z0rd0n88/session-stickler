@@ -43,7 +43,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 # none. Their footer line holds "esc to cancel", "esc to close" or "esc to go back" as one of its
 # "·"-separated hints ("enter to confirm · esc to cancel", "s to use this session only · enter to save
 # · esc to cancel"); older Claude Code writes "Esc", so either case matches. Normal replies and the
-# input box do not.
+# input box do not. (The input box check needs 2.1.0 or later: older versions draw ">" for "❯".)
 dialog_line() {
   tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | tail -n 30 \
     | grep -m1 -iE '(^|·)[[:space:]]*esc to (cancel|close|go back)[[:space:]]*(·|$)'
