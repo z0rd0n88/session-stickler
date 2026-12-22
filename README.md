@@ -195,10 +195,11 @@ session-airspace guard --threshold 90 --once         # a single check at 90%, th
 
 ```bash
 tests/smoke.sh      # 124 checks; prints "124 passed, 0 failed"
-tests/live.sh       # the screen reading, against the real Claude Code (no account needed)
 ```
 
 It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. It covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
+
+`tests/live.sh` checks the screen reading against the real Claude Code, with a stand-in for the model API (no account needed).
 
 ## Skills
 

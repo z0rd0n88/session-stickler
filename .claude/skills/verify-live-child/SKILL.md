@@ -29,9 +29,9 @@ No sign-in is needed. Do not set up a key: the script uses a dummy one and a loc
 RUN_JOB=<my-skills checkout>/skills/big-next-job/scripts/run-job tests/live.sh
 ```
 
-Takes about 4 minutes, so give the Bash tool 600000 ms. `RUN_JOB` can be left out when `my-skills` is checked out beside this repo. If you cannot reach `my-skills`, say so; the run prints `NOT CHECKED` for it. Never edit that repo from here.
+Takes 2 to 4 minutes, so give the Bash tool 600000 ms. `RUN_JOB` can be left out when `my-skills` is checked out beside this repo. If you cannot reach `my-skills`, say so; the run prints `NOT CHECKED` for it and does not stamp the run. Never edit that repo from here.
 
-The script builds its own world (private tmux server, throwaway `HOME` and project folders) and removes it on exit. It stops only what it started. Do not point it at `~/.claude` or the default tmux server.
+The script builds its own world (private tmux server, throwaway `HOME` and project folders) and removes it on exit. It stops only what it started. Do not point it at `~/.claude` or the default tmux server. A throwaway `HOME` is not a sandbox: in a Claude cloud container the child still opens the host's own token files.
 
 ## Evidence
 

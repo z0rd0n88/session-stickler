@@ -3,9 +3,11 @@
 # input box checks, session_panes.py's status-line parsing, session-switcher's trust-prompt answer,
 # and the copy of that parsing in my-skills' run-job.
 #
-# Isolation: a private tmux server, a throwaway HOME and project folder, a dummy API key, and a local
-# stand-in for the model API. No Claude account is used and ~/.claude is not touched. Proxy variables
-# point at a closed port, so requests other than to the stand-in fail.
+# Isolation: a private tmux server, a throwaway HOME, temp and project folders, a dummy API key, and a
+# local stand-in for the model API. No Claude account is used and ~/.claude is not written to. Proxy
+# variables point at a closed port, which stops requests from anything that honors them.
+# A throwaway HOME is not a sandbox: in a Claude cloud container the child still opens the host's own
+# token files under /home/claude/.claude/remote. Run it only where that is acceptable.
 #
 # Usage: tests/live.sh            run every check; exit 0 only if all pass
 #        tests/live.sh --stale    exit 0 if a run is due (new Claude Code version or changed code)
@@ -18,11 +20,16 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAMP="$ROOT/.claude/skills/verify-live-child/verified"
 
+RUN_JOB="${RUN_JOB:-}"
+for c in "$ROOT/../my-skills" "$ROOT/../z0rd0n88/my-skills"; do
+  [ -n "$RUN_JOB" ] || [ ! -f "$c/skills/big-next-job/scripts/run-job" ] || RUN_JOB="$c/skills/big-next-job/scripts/run-job"
+done
+
 stamp() {   # the Claude Code version and a hash of the code that reads its screen
   local tmp; tmp=$(mktemp -d)
   HOME="$tmp" claude --version
   rm -rf "$tmp"
-  (cd "$ROOT" && cat bin/session-relay bin/session-switcher lib/session_panes.py lib/session-common.sh tests/live.sh) \
+  (cd "$ROOT" && cat bin/session-relay bin/session-switcher lib/session_panes.py lib/session-common.sh tests/live.sh; cat "$RUN_JOB" 2>/dev/null) \
     | sha256sum | cut -c1-16
 }
 
@@ -38,13 +45,9 @@ if [ "${1:-}" != --inner ]; then
   for cmd in claude tmux python3; do command -v "$cmd" >/dev/null || { echo "missing: $cmd" >&2; exit 1; }; done
   W=$(mktemp -d "${TMPDIR:-/tmp}/live.XXXXXX")
   OUT="${LIVE_OUT:-$W/evidence}"
-  mkdir -p "$W/home/.claude" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$OUT"
-  RUN_JOB="${RUN_JOB:-}"
-  for c in "$ROOT/../my-skills" "$ROOT/../z0rd0n88/my-skills"; do
-    [ -n "$RUN_JOB" ] || [ ! -f "$c/skills/big-next-job/scripts/run-job" ] || RUN_JOB="$c/skills/big-next-job/scripts/run-job"
-  done
+  mkdir -p "$W/home/.claude" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$OUT"
   exec env -i HOME="$W/home" PATH="$ROOT/bin:$PATH" TERM=xterm-256color LANG=C.UTF-8 \
-    TMUX_TMPDIR="$W/tmux" XDG_RUNTIME_DIR="$W/run" W="$W" OUT="$OUT" RUN_JOB="$RUN_JOB" \
+    TMUX_TMPDIR="$W/tmux" XDG_RUNTIME_DIR="$W/run" CLAUDE_CODE_TMPDIR="$W/cctmp" W="$W" OUT="$OUT" RUN_JOB="$RUN_JOB" \
     bash "$ROOT/tests/live.sh" --inner
 fi
 
@@ -153,7 +156,7 @@ API=$!
 cleanup() {
   tmux kill-server 2>/dev/null
   kill "$API" 2>/dev/null
-  rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/api.py" "$W/port" "$W/brief.md"
+  rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$W/api.py" "$W/port" "$W/brief.md"
 }
 trap cleanup EXIT
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
@@ -212,13 +215,25 @@ wait_screen() {
   [ "$found" = 1 ] || { bad "$2: '$1' never showed" "$2"; sed 's/^/  | /' "$OUT/$2.screen"; return 1; }
 }
 state() { session-relay list | awk -v n="$NAME" '$2 == n {print $4}'; }
+# footer_is <name> <busy work rows>: the status line must read exactly that
+footer_is() {
+  local got; got=$(python3 "$LIB/session_panes.py" footer < "$OUT/$1.screen")
+  [ "$got" = "$2" ] && ok "$1: status line reads $2" || bad "$1: status line reads '$got', not '$2'" "$1"
+}
+wait_idle() {
+  local i
+  for ((i = 0; i < 250; i++)); do [ "$(state)" = idle ] && return 0; sleep 0.2; done
+  bad "the child did not return to idle after $1"
+}
 # refused <name>: the dialog on screen must make send exit 5, type nothing and press nothing
 refused() {
   local out rc
   parsed "$1"
   out=$(session-relay send "$NAME" "PROBE-$1 must not be sent" 2>&1); rc=$?
   echo "  => send: exit $rc: $(head -n1 <<<"$out")"
-  [ "$rc" -eq 5 ] && ok "$1: send exits 5" || bad "$1: send exits $rc, not 5" "$1"
+  # "showing a dialog (" means the footer wording was matched, not only that no input box was found.
+  [ "$rc" -eq 5 ] && grep -q 'showing a dialog (' <<<"$out" && ok "$1: send exits 5 on its footer" || bad "$1: send exit $rc, footer not matched" "$1"
+  tmux capture-pane -p -t "$WIN" | grep -q 'PROBE-' && bad "$1: the prompt was typed into it" "$1" || ok "$1: nothing typed into it"
   python3 "$LIB/session_panes.py" inputbox < "$OUT/$1.screen" && bad "$1: taken for the input box" "$1" || ok "$1: not taken for the input box"
 }
 # back: dismiss whatever is open and empty the input box. /config takes two Esc: the first only
@@ -247,6 +262,7 @@ for _ in $(seq 100); do NAME=$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' 
 WIN="live:$NAME"
 if wait_screen 'trust this folder' trust; then
   refused trust
+  [ "$RJ" != 1 ] || { grep -qF "$(cat "$W/runjob_trust")" "$OUT/trust.screen" && ok "trust: run-job's trust string matches" || bad "trust: run-job's trust string does not match" trust; }
   grep -q '^accepted trust' "$OUT/switcher.log" && bad "switcher answered for another folder" trust || ok "switcher left another folder's trust prompt alone"
   tmux send-keys -t "$WIN" Down Enter   # trust it, as a person would ("No, exit" is highlighted)
 fi
@@ -264,7 +280,13 @@ session-relay kill "$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' <<<"$out"
 
 echo "normal input box"
 wait_screen '❯' idle && parsed idle
+footer_is idle "0 0 0"
 python3 "$LIB/session_panes.py" inputbox < "$OUT/idle.screen" && ok "idle: input box seen" || bad "idle: input box not seen" idle
+
+echo "long prompt (the box scrolls)"
+long=$(python3 -c 'print(("word " * 130).strip())')   # 649 characters: stays in the box as text
+out=$(session-relay send "$NAME" --wait=30 "$long" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^stand-in reply' <<<"$out" && ok "a scrolled draft is sent and answered" || bad "long prompt: exit $rc: $(head -n1 <<<"$out")"
 
 # ---- dialogs
 echo "permission prompt"
@@ -285,7 +307,7 @@ for panel in 'model|Select model' 'config|esc to go back' 'permissions|Recently'
     [ "$cmd" != model ] || { tmux send-keys -t "$WIN" Down; sleep 1; tmux capture-pane -p -t "$WIN" > "$OUT/$cmd.screen"; }
     refused "$cmd"
     echo "  => default model: $(default_model)"
-    [ "$(default_model)" = sonnet ] && ok "$cmd: default model unchanged" || bad "$cmd: default model is now $(default_model)" "$cmd"
+    [ "$cmd" != model ] || { [ "$(default_model)" = sonnet ] && ok "model: default model unchanged" || bad "model: default model is now $(default_model)" model; }
   fi
   back
 done
@@ -295,12 +317,13 @@ echo "busy turn"
 prompt DO-SLOW
 if wait_screen 'esc to interrupt' busy; then
   parsed busy
+  footer_is busy "1 0 0"
   st=$(state); echo "  => list state: $st"
   [ "$st" = working ] && ok "busy: listed as working" || bad "busy: listed as $st" busy
   out=$(session-relay send "$NAME" --wait=2 'PROBE-busy must not be sent' 2>&1); rc=$?
   [ "$rc" -eq 2 ] && grep -q 'NOT sent' <<<"$out" && ok "busy: send --wait waits and sends nothing (exit 2)" || bad "busy: send --wait exit $rc" busy
 fi
-for _ in $(seq 150); do [ "$(state)" = idle ] && break; sleep 0.2; done
+wait_idle "the busy turn"
 
 echo "background shell"
 prompt DO-SHELL
@@ -311,7 +334,7 @@ if wait_screen '1 shell ·' shell; then
   [ "$(python3 "$LIB/session_panes.py" footer < "$OUT/shell.screen")" = "0 1 0" ] && ok "shell: one piece of work, no turn" || bad "shell: status line misread" shell
   [ "$st" = background ] && ok "shell: listed as background" || bad "shell: listed as $st" shell
 fi
-for _ in $(seq 250); do [ "$(state)" = idle ] && break; sleep 0.2; done
+wait_idle "the background work"
 
 echo "subagent"
 prompt DO-SUBAGENT
@@ -323,7 +346,7 @@ if wait_screen '● main' subagent; then
   [ "$busy" = 0 ] && [ "$rows" = 1 ] && ok "subagent: one row, no turn" || bad "subagent: busy=$busy rows=$rows" subagent
   [ "$st" = background ] && ok "subagent: listed as background" || bad "subagent: listed as $st" subagent
 fi
-for _ in $(seq 250); do [ "$(state)" = idle ] && break; sleep 0.2; done
+wait_idle "the background work"
 
 # ---- controls: press the Enter that send refused to press, to show the two checks can fail
 echo "controls"
@@ -351,9 +374,11 @@ echo
 echo "NOT CHECKED (needs a signed-in account or is not driven here): login and usage-limit screens,"
 echo "question and plan-approval menus, /resume, narrow panes, a real model's output."
 echo "$pass passed, $fail failed"
-if [ "$fail" -eq 0 ]; then
+if [ "$fail" -eq 0 ] && [ "$RJ" = 1 ]; then
   mkdir -p "$(dirname "$STAMP")"
   stamp > "$STAMP"
+elif [ "$fail" -eq 0 ]; then
+  echo "not stamped: run-job was not checked, so a run is still due"
 else
   echo "screens are in $OUT; see .claude/skills/verify-live-child/SKILL.md, \"On a failure\""
 fi
