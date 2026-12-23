@@ -56,11 +56,19 @@ pane_rows() { tm display-message -p -t "$T_PANE_ID" '#{pane_height}' 2>/dev/null
 # blocked: succeed, with the reason in $dlg, unless Enter is safe to press: no dialog footer AND the
 # normal input box is on screen. A dialog takes Enter as "choose the highlighted option" (on a
 # permission prompt "1. Yes"; on /model it saves a new default model), so `send` presses Enter only
-# on a screen it knows; new dialog wording is refused, not missed.
+# on a screen it knows; new dialog wording is refused, not missed. `blocked empty`, the check
+# before the paste, also wants the box empty: Enter would send a draft already there along with the
+# prompt, and a permission prompt that arrives over a draft is drawn above the box, not in its place.
 blocked() {
+  local text rows
   dlg=$(dialog_line) && { dlg="showing a dialog (${dlg#"${dlg%%[![:space:]]*}"})"; return 0; }
-  pane_text | python3 "$LIB/session_panes.py" inputbox "$(pane_rows)" && return 1
-  dlg="showing a screen with no input box (a dialog this version does not know?)"
+  text=$(pane_text); rows=$(pane_rows)
+  if ! python3 "$LIB/session_panes.py" inputbox "$rows" <<<"$text"; then
+    dlg="showing a screen with no input box (a dialog this version does not know?)"; return 0
+  fi
+  [ "${1:-}" = empty ] || return 1
+  python3 "$LIB/session_panes.py" emptybox "$rows" <<<"$text" && return 1
+  dlg="holding a draft in its input box (Enter would send it along with the prompt)"
 }
 
 # busy: the child is in a turn: its state is `working` (Claude Code's "esc to interrupt" footer, or
@@ -140,7 +148,7 @@ cmd_send() {
     done
   fi
 
-  if blocked; then
+  if blocked empty; then
     echo "error: $T_TARGET is $dlg; nothing was sent." >&2
     echo "Enter would pick its highlighted option, which on a permission prompt approves the command." >&2
     echo "See it with: session-relay read $T_TARGET. Answer it in a terminal (tmux -L $T_SOCKET attach -t $(sed 's|^.*/||; s|:[^:]*$||' <<<"$T_TARGET"))." >&2

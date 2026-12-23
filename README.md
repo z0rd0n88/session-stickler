@@ -125,7 +125,7 @@ flowchart LR
 - **Trust dialog: auto-answered only for the parent's own folder.** Claude asks for confirmation before working in an unseen folder. The script answers that dialog by screen-scraping the pane, the same trick Orca's daemon uses, **only when `workdir` equals the parent's `$PWD`**. A folder the parent is already working in is implicitly trusted. Any other folder times out with exit `2`, and a human answers by hand. A source comment marks the scrape for removal if `claude` gains a `--trust` flag.
 - **Hooks instead of polling the screen for results.** The reply is the structured `Stop` event (`session_id`, `transcript_path`, `last_assistant_message`). It is not scraped terminal text.
 - **No daemon, no extra services.** Three Bash scripts in `set -euo pipefail` plus a small shared helper (`lib/`). They need `python3` only for JSON and `/proc` parsing, and keep all state in tmux plus one temp directory per handoff (and one file listing the guard's own holds).
-- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 137 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
+- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 145 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
 - **Desktop-aware.** `session-relay` exists because a parent hosted by Claude Desktop has no TTY. The design notes record the evidence: `tty` reports `not a tty`, and `CLAUDE_CODE_DESKTOP_APP_VERSION` is set.
 - **Skills-first.** Each tool has a `SKILL.md` that tells Claude when and how to call it, so "hand this off" becomes something the agent does by itself.
 
@@ -194,7 +194,7 @@ session-airspace guard --threshold 90 --once         # a single check at 90%, th
 ## Testing
 
 ```bash
-tests/smoke.sh      # 137 checks; prints "137 passed, 0 failed"
+tests/smoke.sh      # 145 checks; prints "145 passed, 0 failed"
 ```
 
 It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. It covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
@@ -218,7 +218,7 @@ These trade-offs are deliberate and documented in the code and skills:
 - **The trust dialog is auto-accepted for one folder only**, the parent's own working directory. Every other folder still needs a human.
 - **Handoff state is private.** The rendezvous directory is created by `mktemp -d` (mode `0700`) under `$XDG_RUNTIME_DIR` when that is set.
 - **`SIGSTOP` has limits.** A held session keeps any git lock or file it holds open until it is released. A held process also keeps its memory: holding stops new allocation and CPU use but frees no RAM (the kernel can swap it out). An open API connection survived 90 seconds held in testing; much longer holds are untested.
-- **`session-relay send` writes into the pane as if you typed it**, so only send prompts you would type yourself. It refuses a held child, since nothing would read the prompt, and a blast-off child unless you pass `--force`, and a child showing a dialog (exit `5`), since its Enter would pick the dialog's highlighted option: on a permission prompt, "Yes". Enter is pressed only when the screen shows the normal input box and no dialog footer (a line with `esc to cancel`, `esc to close` or `esc to go back`, in either case, among its `·`-separated hints: a permission prompt, `/model`, whose Enter saves a new default model, `/config`, `/permissions`, `/resume`). A screen it does not know is refused too, as is bash mode. The input box check needs Claude Code 2.1.0 or later.
+- **`session-relay send` writes into the pane as if you typed it**, so only send prompts you would type yourself. It refuses a held child, since nothing would read the prompt, and a blast-off child unless you pass `--force`, and a child showing a dialog (exit `5`), since its Enter would pick the dialog's highlighted option: on a permission prompt, "Yes". Enter is pressed only when the screen shows the normal input box and no dialog footer (a line with `esc to cancel`, `esc to close` or `esc to go back`, in either case, among its `·`-separated hints: a permission prompt, `/model`, whose Enter saves a new default model, `/config`, `/permissions`, `/resume`). A screen it does not know is refused too, as is bash mode. Before pasting it also wants the box empty, so a draft already there (yours, or one an earlier exit `5` left) is never sent along with the prompt; and a permission prompt that Claude Code 2.1.356 draws above a drafted box ("Send or clear your message to answer") is refused after the paste. The check and the Enter are a fraction of a second apart, so a dialog that opens in exactly that gap can still take the Enter. The input box check needs Claude Code 2.1.0 or later.
 
 ## Repository layout
 
@@ -232,7 +232,7 @@ session-stickler/
 │   ├── session_panes.py      # finds Claude children in tmux, process trees, RAM, done.json
 │   └── session-common.sh     # target resolution and hold/release, shared by relay and airspace
 ├── tests/
-│   ├── smoke.sh              # 137 checks across all three tools (tmux + python3, no account)
+│   ├── smoke.sh              # 145 checks across all three tools (tmux + python3, no account)
 │   └── fake-bin/claude       # stand-in claude that answers "echo: <prompt>" and fires the Stop hook
 ├── skills/
 │   ├── session-switcher/SKILL.md

@@ -122,6 +122,13 @@ box "$MORE\n  word word\n  word\n$LINE\n  ⏸ manual mode on" && ok "input box: 
 box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a named session in a narrow pane" || bad "input box: named"
 ! box "$LINE\n! ls\n$LINE\n  ! for shell mode" && ok "input box: bash mode is refused" || bad "input box: bash mode"
 ! box "$MORE\n! word\n$LINE\n  ! for shell mode" && ok "input box: scrolled bash mode is refused" || bad "input box: scrolled bash mode"
+! box " Do you want to proceed?\n  Send or clear your message to answer · ctrl+s to stash\n$LINE\n❯ draft\n$LINE" \
+  && ok "input box: a permission prompt drawn above a draft is refused (2.1.356)" || bad "input box: inline prompt"
+ebox() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" emptybox; }
+ebox "$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "empty box: an empty one" || bad "empty box: empty"
+! ebox "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on" && ok "empty box: one with a draft is not empty" || bad "empty box: draft"
+! ebox "$LINE\n❯ \n  second line\n$LINE" && ok "empty box: a blank first line over a second is not empty" || bad "empty box: two lines"
+! ebox "$MORE\n  word\n$LINE" && ok "empty box: a scrolled draft is not empty" || bad "empty box: scrolled"
 ! box "$LINE\n  1. Yes\n$LINE" && ok "input box: two rules without the prompt mark are refused" || bad "input box: no mark"
 ! box "$LINE\n❯ old\n$LINE$(printf '\\n x%.0s' $(seq 1 21))" && ok "input box: one far up the screen is refused" || bad "input box: far up"
 N40=$(printf '─%.0s' $(seq 1 40))
@@ -147,6 +154,22 @@ out=$(session-relay send "$A" --wait=15 'after the quote' 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "the next prompt is sent with that footer still in the transcript" || { bad "after a quoted footer (rc $rc)"; echo "$out"; }
 out=$(session-relay send "$A" '!touch bang-ran' 2>&1); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'nothing was sent' <<<"$out" && ok 'a prompt starting with "!" is refused before the paste' || { bad "bang prompt (rc $rc)"; echo "$out"; }
+# A draft already in the box: Enter would send it with the prompt, so send refuses before the paste.
+session-relay send "$A" --wait=15 'LEAVE-DRAFT' >/dev/null 2>&1
+out=$(session-relay send "$A" 'after a draft' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'holding a draft' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+  && ok "a box that already holds a draft is refused before the paste" || { bad "draft in the box (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" -l 'clear'; tmux send-keys -t "smoke:1" Enter; sleep 1.5
+# 2.1.356: a permission prompt over a draft is drawn above the box, and no "esc to" footer shows.
+session-relay send "$A" --wait=15 'INLINE-PERM' >/dev/null 2>&1
+out=$(session-relay send "$A" 'PROBE-inline' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" && ! session-relay last "$A" | grep -q PROBE-inline \
+  && ok "a permission prompt drawn above a drafted box is refused" || { bad "inline permission prompt (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" -l 'clear'; tmux send-keys -t "smoke:1" Enter; sleep 1.5
+out=$(session-relay send "$A" $'INLINE-ON-PASTE\nsecond line' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'Enter was NOT pressed' <<<"$out" \
+  && ok "one that is drawn above the box during the paste gets no Enter" || { bad "inline during paste (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" Enter; sleep 1.5
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)

@@ -366,6 +366,10 @@ def box_rules(lines):
 
 
 DRAFT_RE = re.compile(r"^(  |$)")   # a draft's second and later lines are indented two spaces
+# A permission prompt that arrives while the box holds a draft (2.1.356) is drawn above the box,
+# which stays, with this hint just above the top rule: "Send or clear your message to answer".
+ANSWER_RE = re.compile(r"\bto answer\b", re.IGNORECASE)
+ANSWER_ABOVE = 3
 
 
 def find_box(text, rows=None):
@@ -385,7 +389,7 @@ def find_box(text, rows=None):
     i = bottoms[-1] - 1
     while i > 0 and DRAFT_RE.match(lines[i]):
         i -= 1
-    if i < start and lines[i].startswith("❯") and TOP_RE.match(lines[i - 1]):
+    if 0 < i < start and lines[i].startswith("❯") and TOP_RE.match(lines[i - 1]):
         return lines, i - 1, bottoms[-1]
     return None
 
@@ -411,17 +415,30 @@ def input_box(text, rows=None):
     screen without it is one where Enter may do something else. A long draft scrolls inside the box:
     the top rule then reads "─── ↑ 3 more ───" and "❯" is out of view. A session name shortens the top
     rule in a narrow pane. "!" in place of "❯" is bash mode, where Enter runs a shell command.
-    `text` and `rows` are as for find_box."""
+    A "... to answer" hint just above the box is a permission prompt drawn above a draft: Enter
+    there sends the draft and leaves the prompt open. `text` and `rows` are as for find_box."""
     box = find_box(text, rows)
     if box is None:
         return False
     lines, top, bottom = box
+    if any(ANSWER_RE.search(line) for line in lines[max(0, top - ANSWER_ABOVE):top]):
+        return False
     below = [line for line in lines[bottom + 1:] if line.strip()]
     if len(below) > BOX_BELOW:
         return False
     if SCROLLED_RE.match(lines[top]):
         return not lines[top + 1].startswith("!") and not any("! for shell mode" in line for line in below)
     return lines[top + 1].startswith("❯")
+
+
+def empty_box(text, rows=None):
+    """True if the normal input box is on screen and holds nothing: one line, just "❯". `send`
+    pastes only into an empty box, so it never sends a person's draft along with its prompt, and a
+    permission prompt cannot be drawn above a draft it is about to submit."""
+    if not input_box(text, rows):
+        return False
+    lines, top, bottom = find_box(text, rows)
+    return bottom == top + 2 and lines[top + 1].rstrip() == "❯"
 
 
 def footer(socket, pane_id):
@@ -502,6 +519,8 @@ def main(argv):
         print(int(busy), work, rows)
     elif cmd == "inputbox" and len(argv) in (2, 3):
         return 0 if input_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
+    elif cmd == "emptybox" and len(argv) in (2, 3):
+        return 0 if empty_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
     elif cmd == "dialog" and len(argv) in (2, 3):
         line = dialog_footer(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None)
         if line is None:
