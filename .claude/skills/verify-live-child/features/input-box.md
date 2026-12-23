@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-A long draft at 80x24 and at 80x12, a long session name at 40 columns (with a short and a long draft), a draft that quotes a dialog footer, a prompt starting with `!`.
+A long draft at 80x24 and at 80x12, a long session name at 40 columns (with a short and a long draft), a draft that quotes a dialog footer, a prompt starting with `!`, bash mode and a draft typed by hand (both refused), and a permission prompt that arrives over a draft.
 
 ## How to get to it (user POV)
 
@@ -18,3 +18,5 @@ Each draft is pasted by hand, its screen saved as `<name>.screen` and the screen
 - A long session name in a 40-column pane moves the top rule's text to column 1: ` a-very-long-session-name… ─`.
 - Two Ctrl-C in a row quit Claude Code: clear a draft with one.
 - `/rename` must run on an empty box, or it is appended to the draft.
+- `send` pastes only into an empty box ("holding a draft" otherwise), so a person's draft is never sent with the prompt.
+- On 2.1.356 a permission prompt that arrives while the box holds a draft is drawn above the box, which stays, with "Send or clear your message to answer" and no `esc to` footer. `input_box` refuses that hint. The stand-in's `DO-LATEPERM` asks 8 s late so a draft can be typed first.

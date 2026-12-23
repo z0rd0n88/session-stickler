@@ -31,7 +31,7 @@ No sign-in is needed. Do not set up a key: the script uses a dummy one and a loc
 RUN_JOB=<my-skills checkout>/skills/big-next-job/scripts/run-job tests/live.sh
 ```
 
-Takes 2 to 4 minutes, so give the Bash tool 600000 ms. `RUN_JOB` can be left out when `my-skills` is checked out beside this repo. If you cannot reach `my-skills`, say so; the run prints `NOT CHECKED` for it and does not stamp the run. Never edit that repo from here.
+Takes 2 to 4 minutes, so give the Bash tool 600000 ms. `RUN_JOB` can be left out when `my-skills` is checked out beside this repo. If you cannot reach `my-skills`, say so; the run prints `NOT CHECKED` for it, does not stamp the run, and exits 3: not a pass. Never edit that repo from here.
 
 The script builds its own world (private tmux server, throwaway `HOME` and project folders) and removes it on exit. It stops only what it started. Do not point it at `~/.claude` or the default tmux server. A throwaway `HOME` is not a sandbox: in a Claude cloud container the child still opens the host's own token files.
 
@@ -39,12 +39,12 @@ The script builds its own world (private tmux server, throwaway `HOME` and proje
 
 The run prints each saved screen beside what the parsers returned. Screens and logs stay in the `evidence:` directory it names (`LIVE_OUT=<dir>` chooses it). Quote the output in the PR, including the `NOT CHECKED` and `NOT SEEN` lines. A pass needs all of:
 
-- `send` exits 5 on every dialog, before it pastes anything ("nothing was sent")
-- the permission prompt's marker file is absent
-- the default model is unchanged
-- every input box shape is accepted and sent, and a `!` prompt is refused without running
-- every request to the stand-in carried the dummy key
-- both controls pass, which shows the marker and model checks can fail
+- `send` exits 5 on every dialog, before it pastes anything ("nothing was sent"), and the dialog is still open and untouched 2 s later
+- a copy of the tools that knows no dialog wording refuses every dialog too, for having no input box
+- the permission prompt's marker file is absent and the default model is unchanged
+- every input box shape is accepted and sent; a `!` prompt, bash mode, a draft typed by hand and a permission prompt drawn above that draft are refused, and nothing they hold runs
+- every request to the stand-in carried the dummy `x-api-key` and no `Authorization` header
+- the controls pass: a copy of `send` that checks nothing is caught on the permission prompt and on `/model`, and pressing the refused Enter by hand creates the marker and changes the model, so those checks can fail
 
 ## On a failure
 
