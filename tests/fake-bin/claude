@@ -71,6 +71,11 @@ turn_lock = threading.Lock()    # one turn at a time
 draw_lock = threading.RLock()   # one redraw at a time
 busy = False
 dialog = None                   # lines of the dialog on screen, in place of the input box
+draft = ""                      # text left in the input box (LEAVE-DRAFT, INLINE-PERM)
+# 2.1.356 draws a permission prompt that arrives over a draft above the box, which stays.
+INLINE = [" Bash command", "   touch inline-ran", " Do you want to proceed?", "   1. Yes", "   2. No", "",
+          "  Send or clear your message to answer · ctrl+s to stash"]
+inline = False
 
 
 def plural(n, word):
@@ -92,7 +97,9 @@ def draw():
         status = "  ⏵⏵ auto mode on" + "".join(f" · {c}" for c in counts) + (" · esc to interrupt" if busy else "")
         rows = ["  ● main"] + [f"  ◯ general-purpose  {w['task']} · waiting on 1 shell, 1 monitor"
                                for w in work if w["kind"] == "agent"] if n["agent"] else []
-        print("\x1b[2J\x1b[H" + "\n".join(history[-15:] + ["", RULE, "❯ ", RULE, status] + rows), flush=True)
+        above = INLINE if inline else []
+        print("\x1b[2J\x1b[H" + "\n".join(history[-15:] + [""] + above + [RULE, "❯ " + draft, RULE, status] + rows),
+              flush=True)
 
 
 def say(line):
@@ -185,7 +192,7 @@ def answer(text, error=None):
 
 
 def turn(text, error=None):
-    global busy
+    global busy, draft, inline
     with turn_lock:
         busy = True
         history.append("❯ " + text)
@@ -206,6 +213,8 @@ def turn(text, error=None):
             history.append(reply)
             event = {"session_id": "fake", "transcript_path": transcript, "last_assistant_message": reply}
             cmd = hook
+        if "LEAVE-DRAFT" in text or "INLINE-PERM" in text:   # a person typed into the box meanwhile
+            draft, inline = "leftover", "INLINE-PERM" in text
         draw()
         subprocess.run(cmd, shell=True, input=json.dumps(event), text=True, check=False)
 
@@ -227,11 +236,15 @@ while True:
         with draw_lock:
             dialog = [" Do you want to proceed?", " ❯ 1. Yes", "", " tab to amend · esc to cancel"]
             draw()
+    if "INLINE-ON-PASTE" in line:   # a permission prompt that arrives as a prompt is pasted
+        with draw_lock:
+            draft, inline = "INLINE-ON-PASTE", True
+            draw()
     if END in line:
         in_paste, line = False, line.replace(END, "")
     pending += line
     if not in_paste and pending.strip():
-        dialog = None
+        dialog, draft, inline = None, "", False
         answer(pending.strip("\n"))
         pending = ""
 helper.kill()
