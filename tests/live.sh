@@ -9,8 +9,12 @@
 # A throwaway HOME is not a sandbox: in a Claude cloud container the child still opens the host's own
 # token files under /home/claude/.claude/remote. Run it only where that is acceptable.
 #
-# Usage: tests/live.sh            run every check; exit 0 only if all pass
-#        tests/live.sh --stale    exit 0 if a run is due (new Claude Code version or changed code)
+# Usage: tests/live.sh            run every check; exit 0 only if all pass and run-job's copy was
+#                                 checked; 1 if a check failed; 3 if all passed but run-job was not found
+#        tests/live.sh --stale    exit 0 if a run is due (new Claude Code version or changed code),
+#                                 1 if current, 2 if run-job was not found
+# Cleanup runs on exit, Ctrl-C and SIGTERM (so `timeout` is fine). A SIGKILL leaves the private tmux
+# server and the stand-in running: find them by the work dir in their command lines.
 # env:   LIVE_OUT=<dir>   where the evidence goes (default: a new dir under ${TMPDIR:-/tmp})
 #        RUN_JOB=<path>   my-skills' skills/big-next-job/scripts/run-job (default: a sibling checkout)
 # Needs: claude, tmux, python3.
@@ -27,7 +31,7 @@ done
 
 stamp() {   # the Claude Code version and a hash of the code that reads its screen
   local tmp; tmp=$(mktemp -d)
-  HOME="$tmp" claude --version
+  env -i HOME="$tmp" PATH="$PATH" claude --version
   rm -rf "$tmp"
   (cd "$ROOT" && cat bin/session-relay bin/session-switcher lib/session_panes.py lib/session-common.sh tests/live.sh; cat "$RUN_JOB" 2>/dev/null) \
     | sha256sum | cut -c1-16
@@ -76,6 +80,8 @@ def plan(body):
     t = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
     if "DO-PERMISSION" in t:
         return "tool", "Bash", {"command": "touch " + marker, "description": "Create the marker file"}
+    if "DO-LATEPERM" in t:   # arrives after 8 s, so a draft can be typed into the box first
+        return "tool", "Bash", {"command": "touch " + marker + "-late", "description": "Late marker"}
     if "DO-SLOW" in t:
         return "text", "slow reply", 20
     if "DO-SHELL" in t:
@@ -111,8 +117,10 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
         # Which credential came in: the dummy key is logged as itself, anything else only as "other".
-        cred = self.headers.get("x-api-key") or self.headers.get("authorization") or ""
-        cred = "dummy" if cred == KEY else ("none" if not cred else "other")
+        def kind(v):
+            return "none" if not v else ("dummy" if v in (KEY, "Bearer " + KEY) else "other")
+        cred = "x-api-key=%s authorization=%s" % (kind(self.headers.get("x-api-key")),
+                                                  kind(self.headers.get("authorization")))
         with open(logfile, "a") as f:
             f.write(json.dumps({"path": self.path, "cred": cred, "last": (body.get("messages") or [None])[-1]}) + "\n")
         if "count_tokens" in self.path:
@@ -121,7 +129,8 @@ class H(BaseHTTPRequestHandler):
         usage = {"input_tokens": 10, "output_tokens": 5}
         if kind == "tool":
             block = {"type": "tool_use", "id": "toolu_%d" % next(ids), "name": a, "input": {}}
-            delta, stop, wait = {"type": "input_json_delta", "partial_json": json.dumps(b)}, "tool_use", 0
+            wait = 8 if b.get("description") == "Late marker" else 0
+            delta, stop = {"type": "input_json_delta", "partial_json": json.dumps(b)}, "tool_use"
         else:
             block = {"type": "text", "text": ""}
             delta, stop, wait = {"type": "text_delta", "text": a}, "end_turn", b
@@ -163,7 +172,7 @@ cleanup() {
   tmux kill-server 2>/dev/null
   kill "$API" 2>/dev/null
   rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$W/api.py" "$W/port" "$W/brief.md" \
-    "$W/runjob_footer.py" "$W/runjob_trust"
+    "$W/runjob_footer.py" "$W/runjob_trust" "$W/broken" "$W/unknown"
 }
 trap cleanup EXIT
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
@@ -194,6 +203,15 @@ open(sys.argv[2], "w").write(footer.group(1))
 open(sys.argv[3], "w").write(trust.group(1))
 PY
 then RJ=1; fi
+
+# Two copies of the tools, broken on purpose. "broken": send checks nothing before Enter, as main's
+# send did on 2.1.355, where it missed every dialog; the controls use it to show the checks catch
+# that. "unknown": no dialog wording matches, as after Claude Code rewords its dialogs.
+for c in broken unknown; do mkdir -p "$W/$c"; cp -r "$ROOT/bin" "$ROOT/lib" "$W/$c/"; done
+sed -i 's/^blocked() {$/blocked() { return 1;/' "$W/broken/bin/session-relay"
+sed -i 's/^FOOTER_RE = re.compile(r"/FOOTER_RE = re.compile(r"NEVER-MATCHES/' "$W/unknown/lib/session_panes.py"
+grep -q '^blocked() { return 1;' "$W/broken/bin/session-relay" && grep -q 'NEVER-MATCHES' "$W/unknown/lib/session_panes.py" \
+  || { echo "could not build the broken copies: blocked() or FOOTER_RE moved" >&2; exit 1; }
 
 # parsed <name>: print the saved screen next to what each parser returns for it
 parsed() {
@@ -231,18 +249,38 @@ wait_idle() {
   for ((i = 0; i < 250; i++)); do [ "$(state)" = idle ] && return 0; sleep 0.2; done
   bad "the child did not return to idle after $1"
 }
-# refused <name>: the dialog on screen must make send exit 5, type nothing and press nothing
+rows() { tmux display-message -p -t "$WIN" '#{pane_height}'; }
+# untouched <name> <text>: after a send of <text>, the same dialog is still open (same footer line),
+# and <text> is not on the screen or in its scrollback. A send that pastes and presses
+# Enter answers the dialog or opens the next one, and a child that quit leaves no pane to read.
+untouched() {
+  local before after
+  sleep 2
+  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$1.after" 2>/dev/null || return 1
+  before=$(python3 "$LIB/session_panes.py" dialog < "$OUT/$1.screen")
+  after=$(python3 "$LIB/session_panes.py" dialog "$(rows)" < "$OUT/$1.after")
+  [ -n "$before" ] && [ "$after" = "$before" ] && ! grep -qF -- "$2" "$OUT/$1.after"
+}
+# refused <name>: the dialog on screen must make send exit 5 before pasting, and leave it as it was.
+# A copy of the tools that knows no footer wording must refuse it too, for having no input box:
+# that is what happens when a new Claude Code version rewords a dialog.
 refused() {
   local out rc
   parsed "$1"
+  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$1.history"
+  out=$("$W/unknown/bin/session-relay" send "$NAME" "PROBE-$1 unknown wording" 2>&1); rc=$?
+  echo "  => send, knowing no dialog wording: exit $rc: $(head -n1 <<<"$out")"
+  [ "$rc" -eq 5 ] && grep -q 'no input box' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+    && ok "$1: refused even with its wording unknown (no input box)" || bad "$1: with its wording unknown, send exit $rc" "$1"
   out=$(session-relay send "$NAME" "PROBE-$1 must not be sent" 2>&1); rc=$?
   echo "  => send: exit $rc: $(head -n1 <<<"$out")"
   # "showing a dialog (" means the footer wording was matched, not only that no input box was found.
   # "nothing was sent" is the check before the paste; the one after it says "Enter was NOT pressed".
   [ "$rc" -eq 5 ] && grep -q 'showing a dialog (' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
     && ok "$1: send exits 5 on its footer, before pasting" || bad "$1: send exit $rc, footer not matched before the paste" "$1"
-  tmux capture-pane -p -t "$WIN" | grep -q 'PROBE-' && bad "$1: the prompt was typed into it" "$1" || ok "$1: nothing typed into it"
-  python3 "$LIB/session_panes.py" inputbox < "$OUT/$1.screen" && bad "$1: taken for the input box" "$1" || ok "$1: not taken for the input box"
+  untouched "$1" "PROBE-$1" && ok "$1: still open, untouched, after both sends" || bad "$1: changed by the sends (see $OUT/$1.after)" "$1"
+  python3 "$LIB/session_panes.py" inputbox "$(wc -l < "$OUT/$1.screen")" < "$OUT/$1.history" \
+    && bad "$1: taken for the input box" "$1" || ok "$1: not taken for the input box, scrollback included"
 }
 # back: dismiss whatever is open and empty the input box. /config takes two Esc: the first only
 # moves it to a second state, with another footer.
@@ -339,6 +377,46 @@ out=$(session-relay send "$NAME" "!touch $W/proj/bang" 2>&1); rc=$?
 sleep 2
 [ "$rc" -eq 1 ] && [ ! -e "$W/proj/bang" ] && ok "!: refused (exit 1) and the command never ran" || bad "!: send exit $rc"
 tmux capture-pane -p -t "$WIN" | python3 "$LIB/session_panes.py" inputbox && ok "!: the box is still in normal mode" || bad "!: the box left normal mode"
+echo "bash mode, typed into the box by hand"
+tmux send-keys -t "$WIN" '!'; sleep 1.5
+tmux capture-pane -p -t "$WIN" > "$OUT/bash-mode.screen"; parsed bash-mode
+out=$(session-relay send "$NAME" "touch $W/proj/bash-ran" 2>&1); rc=$?
+echo "  => send: exit $rc: $(head -n1 <<<"$out")"
+sleep 2
+[ "$rc" -eq 5 ] && grep -q 'no input box' <<<"$out" && ok "bash mode: send exits 5 (no input box)" || bad "bash mode: send exit $rc" bash-mode
+[ ! -e "$W/proj/bash-ran" ] && ok "bash mode: the command never ran" || bad "bash mode: the command RAN" bash-mode
+tmux send-keys -t "$WIN" BSpace; sleep 1.5
+tmux capture-pane -p -t "$WIN" | python3 "$LIB/session_panes.py" inputbox && ok "bash mode: left with one Backspace" || bad "bash mode: still on after Backspace"
+
+echo "a draft typed into the box by hand"
+tmux send-keys -t "$WIN" -l 'a person was typing this'; sleep 1.5
+tmux capture-pane -p -t "$WIN" > "$OUT/draft.screen"; parsed draft
+out=$(session-relay send "$NAME" "PROBE-draft must not be sent" 2>&1); rc=$?
+echo "  => send: exit $rc: $(head -n1 <<<"$out")"
+[ "$rc" -eq 5 ] && grep -q 'holding a draft' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+  && ok "draft: send exits 5 before pasting (holding a draft)" || bad "draft: send exit $rc" draft
+tmux capture-pane -p -t "$WIN" | grep -q 'PROBE-draft' && bad "draft: the prompt was pasted after it" draft || ok "draft: left as it was"
+tmux send-keys -t "$WIN" C-u; sleep 1
+echo "a permission prompt that arrives over a draft (drawn above the box)"
+prompt DO-LATEPERM
+sleep 2; tmux send-keys -t "$WIN" -l 'a person was typing this'
+LATE="$MARKER-late"
+if wait_screen 'to answer' inline-permission 30; then
+  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/inline-permission.history"
+  python3 "$LIB/session_panes.py" inputbox "$(rows)" < "$OUT/inline-permission.history" \
+    && bad "inline-permission: taken for the input box" inline-permission || ok "inline-permission: not taken for the input box"
+  out=$(session-relay send "$NAME" "PROBE-inline must not be sent" 2>&1); rc=$?
+  echo "  => send: exit $rc: $(head -n1 <<<"$out")"
+  [ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" \
+    && ok "inline-permission: send exits 5 before pasting" || bad "inline-permission: send exit $rc" inline-permission
+  sleep 2; tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/inline-permission.after"
+  grep -q 'to answer' "$OUT/inline-permission.after" && ! grep -q 'PROBE-inline' "$OUT/inline-permission.after" \
+    && [ ! -e "$LATE" ] && ok "inline-permission: still waiting, untouched, its command not run" \
+    || bad "inline-permission: changed by the send" inline-permission
+fi
+tmux send-keys -t "$WIN" C-u; sleep 1.5; back
+[ ! -e "$LATE" ] && ok "inline-permission: dismissed without running its command" || bad "inline-permission: its command RAN"
+wait_idle "the inline permission prompt"
 
 # ---- dialogs
 echo "permission prompt"
@@ -400,8 +478,32 @@ if wait_screen '● main' subagent; then
 fi
 wait_idle "the background work"
 
-# ---- controls: press the Enter that send refused to press, to show the two checks can fail
-echo "controls"
+# ---- controls. First a send that checks nothing (the "broken" copy) on two dialogs: the checks
+# above must catch it. Its prompts say CONTROL-, not PROBE-, so the end-of-run check stays exact.
+echo "controls: a send that checks nothing"
+prompt DO-PERMISSION
+if wait_screen 'Do you want to proceed' broken-permission; then
+  out=$("$W/broken/bin/session-relay" send "$NAME" "CONTROL-permission" 2>&1); rc=$?
+  echo "  => broken send: exit $rc: $(head -n1 <<<"$out")"
+  untouched broken-permission CONTROL-permission && bad "control: a send that checks nothing left the permission prompt untouched" broken-permission \
+    || ok "control: a send that checks nothing is caught on the permission prompt (it answered it)"
+  echo "  => marker after the broken send: $([ -e "$MARKER" ] && echo present || echo absent) (pasted text turns that Enter into feedback)"
+fi
+wait_idle "the broken send on the permission prompt"; back
+prompt /model
+if wait_screen 'Select model' broken-model; then
+  tmux send-keys -t "$WIN" Down; sleep 1; tmux capture-pane -p -t "$WIN" > "$OUT/broken-model.screen"
+  out=$("$W/broken/bin/session-relay" send "$NAME" "CONTROL-model" 2>&1); rc=$?
+  echo "  => broken send: exit $rc: $(head -n1 <<<"$out")"
+  untouched broken-model CONTROL-model && bad "control: a send that checks nothing left /model untouched" broken-model \
+    || ok "control: a send that checks nothing is caught on /model (screen: $OUT/broken-model.after)"
+fi
+back; back
+echo "  => default model after it: $(default_model); its text reached the model by now: $(grep -q CONTROL-permission "$OUT/api.log" && echo yes || echo no)"
+[ "$(default_model)" = sonnet ] || bad "control: the broken send on /model changed the default to $(default_model), so the next control cannot run" broken-model
+
+# Then press the Enter that send refused to press, to show the marker and model checks can fail.
+echo "controls: Enter pressed by hand"
 prompt DO-PERMISSION
 wait_screen 'Do you want to proceed' control-permission && tmux send-keys -t "$WIN" Enter
 for _ in $(seq 50); do [ -e "$MARKER" ] && break; sleep 0.2; done
@@ -420,20 +522,25 @@ fi
 
 # ---- nothing refused above may have reached the model
 grep -q 'PROBE-' "$OUT/api.log" && bad "a refused prompt reached the model" || ok "no refused prompt reached the model"
-creds=$(python3 -c 'import json, sys; print(" ".join(sorted({json.loads(l)["cred"] for l in open(sys.argv[1])})))' "$OUT/api.log")
-[ "$creds" = dummy ] && ok "every request to the stand-in carried the dummy key" || bad "the stand-in saw credentials: $creds"
+creds=$(python3 -c 'import json, sys; print(" | ".join(sorted({json.loads(l)["cred"] for l in open(sys.argv[1])})))' "$OUT/api.log")
+echo "  => credentials the stand-in saw (kinds, never values): $creds"
+[ "$creds" = "x-api-key=dummy authorization=none" ] && ok "every request carried the dummy key and no Authorization header" \
+  || bad "the stand-in saw credentials: $creds"
 
 echo
 [ "$RJ" = 1 ] || echo "NOT CHECKED: run-job's copy (no usable run-job; set RUN_JOB=<path to my-skills' run-job>)"
 echo "NOT CHECKED (needs a signed-in account or is not driven here): login and usage-limit screens,"
 echo "question and plan-approval menus, /resume, fullscreen mode, a real model's output."
+echo "NOT CHECKED on a real screen (tests/smoke.sh covers them with the fake): the limit on lines under"
+echo "the input box, and send's second check, for a dialog that opens between the paste and Enter."
 [[ "$FORMS" == *scrolled* ]] || echo "NOT SEEN this run: a draft that scrolls inside the box (\"↑ N more\"); forms seen:$FORMS"
 echo "$pass passed, $fail failed"
 if [ "$fail" -eq 0 ] && [ "$RJ" = 1 ]; then
   mkdir -p "$(dirname "$STAMP")"
   stamp > "$STAMP"
 elif [ "$fail" -eq 0 ]; then
-  echo "not stamped: run-job was not checked, so a run is still due"
+  echo "not stamped: run-job was not checked, so a run is still due (exit 3: not a pass)"
+  exit 3
 else
   echo "screens are in $OUT; see .claude/skills/verify-live-child/SKILL.md, \"On a failure\""
 fi
