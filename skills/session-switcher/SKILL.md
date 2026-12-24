@@ -35,11 +35,15 @@ Bash cannot start an app session, so `session-switcher` stages the request and e
 
 1. Read `<dir>/inapp.json` (the path is on the `request:` line). It has `workdir`, `brief` and `prompt`.
 2. Load `mcp__ccd_session__start_session` and `mcp__ccd_session_mgmt__list_events` with ToolSearch if they are not loaded. If `start_session` does not exist, rerun with `SWITCH_MODE=tmux`.
-3. Start the session. Write a `title` that names the task (under 60 characters).
-   - **The user asked for the session to start now:** call `start_session` once with `initiation: "user_asked"`, the `title`, the file's `prompt`, and a `background` of at least 80 characters. If `workdir` is not this session's project, also pass it as `cwd`. The prompt names an exact folder, so pass `use_worktree: false`. If the work should end in its own branch or PR, pass `use_worktree: true` instead and remove the prompt's `Work in ...` sentence.
-   - **The user named the task but not a new session:** call it with `initiation: "offer"` and the `title` only, as the only tool call in that message. It waits for the user. If they pick New session, follow the result: call `start_session` again with the `proposal_id` it gives and the file's `prompt` and `background`. If they pick Do it here, carry out the brief yourself. `cwd` works only with `user_asked`, so when `workdir` is another project, ask the user in chat first and then use `user_asked`.
+3. Start the session. Write a `title` that names the task (under 60 characters) and a `background` of at least 80 characters. Then pick by who wants it:
+   - **The user asked for the session to start now:** call `start_session` once with `initiation: "user_asked"`, the `title`, the file's `prompt` and the `background`.
+   - **The user named the task, but did not ask for it to start now:** call it with `initiation: "offer"` and the `title` only, as the only tool call in that message. It waits for the user. If they pick New session, follow the result: call `start_session` again with the `proposal_id` it gives, the file's `prompt` and the `background`. If they pick Do it here, carry out the brief yourself.
    - **It is your own idea:** call it with `initiation: "own_initiative"`, the `title`, `prompt` and `background`. The user gets a card, and nothing runs until they start it.
-4. Keep the session id that `start_session` returns, and tell the user the title. The reply does not come back through bash: read it with `mcp__ccd_session_mgmt__list_events` and that id (`get_session` returns metadata only). It does not wait, so read it after the session's turn has ended. Continue the session with `SendMessage` to that id.
+
+   Whichever you pick, the folder must match the prompt, which says `Work in <workdir>`:
+   - `workdir` is the folder this session works in: pass `use_worktree: false`. If the work should end in its own branch or PR, or the call refuses `false`, pass `use_worktree: true` and remove the prompt's `Work in ...` sentence.
+   - `workdir` is any other folder: pass it as `cwd` with `use_worktree: false`. `cwd` works only with `user_asked`, so if the user has not asked for the session, ask them in chat first.
+4. Keep the session id that `start_session` returns, and tell the user the title. The reply does not come back through bash. When the session's turn has ended (`SendMessage` to that id with `notify_when_idle: true` tells you), read it with `mcp__ccd_session_mgmt__list_events` and that id; `get_session` returns metadata only. Continue the session with `SendMessage` to that id.
 5. The staged brief is in a temporary dir that a restart clears. If the session starts after one, run `session-switcher` again.
 6. `session-relay` and `session-airspace` do not see in-app sessions.
 
