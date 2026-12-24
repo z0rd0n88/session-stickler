@@ -404,7 +404,7 @@ pkill -f "snapshot-bash-$FAKE_TAG" 2>/dev/null
 
 echo "session-switcher modes (SWITCH_MODE, app Code tab, Desktop, no tmux)"
 # The stub opener records the link instead of opening a window; WSL_DISTRO_NAME is cleared so the
-# script takes the xdg-open path, not explorer.exe.
+# script takes the xdg-open path, not rundll32.exe.
 mkdir -p stub && printf '#!/bin/sh\necho "$1" > "%s/opened"\n' "$WORK" > stub/xdg-open && chmod +x stub/xdg-open
 printf 'mode brief\n' > modebrief.md
 windows() { tmux list-windows -t smoke -F '#{window_name}' 2>/dev/null | wc -l; }
@@ -424,6 +424,10 @@ out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke SWITCH_MODE=desktop PATH="$WORK/st
   session-switcher modebrief.md 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q '^asked Claude Desktop to open' <<<"$out" \
   && ok "SWITCH_MODE=desktop overrides the app detection" || { bad "SWITCH_MODE overrides detection (rc $rc)"; echo "$out"; }
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/opened-wsl"\n' "$WORK" > stub/rundll32.exe && chmod +x stub/rundll32.exe
+out=$(SWITCH_MODE=desktop WSL_DISTRO_NAME=smoke PATH="$WORK/stub:$PATH" session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(sed -n 1p opened-wsl)" = url.dll,FileProtocolHandler ] && sed -n 2p opened-wsl | grep -q '^claude://code/new?q=' \
+  && ok "on WSL the link goes to rundll32.exe whole" || { bad "WSL opener (rc $rc)"; echo "$out"; }
 mkdir -p notmux && ln -sf "$(command -v python3)" notmux/python3
 out=$(env -i PATH="$WORK/notmux" HOME="$HOME" SWITCH_MODE=tmux SWITCH_TIMEOUT=5 "$(command -v bash)" "$ROOT/bin/session-switcher" modebrief.md 2>&1); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'SWITCH_MODE=inapp' <<<"$out" && grep -q 'SWITCH_MODE=desktop' <<<"$out" \

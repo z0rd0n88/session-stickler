@@ -90,8 +90,9 @@ if [ "$MODE" = desktop ]; then
   echo "asked Claude Desktop to open  workdir=$WORKDIR  brief=$DIR/brief.md"
   echo "in Desktop: pick an environment that can reach $WORKDIR, then press Enter to send the pre-filled prompt"
   echo "if no window appears, open this link: $URL"
-  # opener failures are not fatal: the link above is the fallback (explorer.exe exits 1 even on success)
-  if [ -n "${WSL_DISTRO_NAME:-}" ]; then explorer.exe "$URL" || true
+  # opener failures are not fatal: the link above is the fallback. Not explorer.exe on WSL: on
+  # 2026-12-24 it opened a File Explorer window for a link that rundll32.exe opened in Desktop.
+  if [ -n "${WSL_DISTRO_NAME:-}" ]; then rundll32.exe url.dll,FileProtocolHandler "$URL" || true
   elif [ "$(uname)" = Darwin ]; then open "$URL" || true
   else xdg-open "$URL" || true; fi
   echo "no reply comes back in desktop mode; continue in Desktop (SWITCH_MODE=tmux gets the reply back)"

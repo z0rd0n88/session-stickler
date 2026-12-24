@@ -6,7 +6,7 @@
 
 ## Assumptions
 
-1. A caller inside the app's Code tab has `CLAUDE_CODE_HOST_SESSION_ID` set (seen in this session: `local_…`). A Desktop deep-link session may lack it. Unverified; `SWITCH_MODE` overrides.
+1. A caller inside the app's Code tab has `CLAUDE_CODE_HOST_SESSION_ID` set (seen in this session: `local_…`). A Desktop deep-link session has it too (verified 2026-12-24 on WSL with a probe session), so it routes to `inapp`; `SWITCH_MODE` overrides.
 2. Bash cannot call `mcp__ccd_session__start_session`. The in-app path therefore prepares the request and hands it to the agent.
 3. Desktop cannot take a folder or send a prompt (already documented). Unchanged.
 
@@ -50,4 +50,4 @@
 
 ## Unknowns
 
-- Whether a Desktop deep-link session sets `CLAUDE_CODE_HOST_SESSION_ID`. If it does, it will route to `inapp`; use `SWITCH_MODE=desktop` there.
+- Which callers still reach `desktop` by detection: every app session checked so far sets `CLAUDE_CODE_HOST_SESSION_ID` and routes to `inapp`. `SWITCH_MODE=desktop` always works.
