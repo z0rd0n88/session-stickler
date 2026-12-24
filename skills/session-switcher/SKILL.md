@@ -1,6 +1,6 @@
 ---
 name: session-switcher
-description: Open a new Claude Code session from the current one, hand it a brief file, and get its first reply back. Use for "hand this off", "start a new session with this", "switch sessions".
+description: Opens a new Claude Code session, hands it a brief file, and returns its first reply. Use when the user asks to "hand this off", "start a new session with this", or "switch sessions".
 ---
 
 # Session Switcher

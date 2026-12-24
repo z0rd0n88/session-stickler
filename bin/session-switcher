@@ -85,7 +85,7 @@ PARENT="${CLAUDE_CODE_SESSION_ID:-$PPID}"
 # ponytail: replace with a documented handoff if Desktop grows one that sets folder and sends.
 if [ "$MODE" = desktop ]; then
   cp "$BRIEF" "$DIR/brief.md"
-  enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+  enc() { python3 -I -c'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
   URL="claude://code/new?q=$(enc "Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it.")"
   echo "asked Claude Desktop to open  workdir=$WORKDIR  brief=$DIR/brief.md"
   echo "in Desktop: pick an environment that can reach $WORKDIR, then press Enter to send the pre-filled prompt"
@@ -103,7 +103,7 @@ fi
 if [ "$MODE" = inapp ]; then
   cp "$BRIEF" "$DIR/brief.md"
   PROMPT="Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it."
-  python3 - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" "$NAME" <<'PY'
+  python3 -I - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" "$NAME" <<'PY'
 import json, sys
 path, workdir, brief, prompt, title = sys.argv[1:]
 json.dump({"workdir": workdir, "brief": brief, "title": title, "prompt": prompt},
@@ -149,7 +149,7 @@ LIB="$(cd "$(dirname "$(readlink -f "$0")")/../lib" && pwd)"
 # The pane's own server: inside tmux (a run-job child calling this), that is $TMUX's, not "default".
 PANE_INFO=$(tmux display -p -t "$WIN" "#{socket_path} #{pane_id} #{pane_pid}" 2>/dev/null || echo "default - 0")
 read -r PANE_SOCK PANE_ID PANE_PID <<<"$PANE_INFO"
-bg_status() { python3 "$LIB/session_panes.py" bg "$PANE_PID" "$PANE_SOCK" "$PANE_ID" 2>/dev/null || echo "0 0 /0/0"; }
+bg_status() { python3 -I "$LIB/session_panes.py" bg "$PANE_PID" "$PANE_SOCK" "$PANE_ID" 2>/dev/null || echo "0 0 /0/0"; }
 stamp() { stat -c "%y %s" "$DIR/done.json" 2>/dev/null || true; }
 SEEN_STOP="" STOPPED=0 BG_SEEN=0 QUIET=0 NOTED=0 REPLIED=0
 for ((i=0; i<TIMEOUT; i++)); do
@@ -181,7 +181,7 @@ done
 }
 
 # 8. surface the result: session id, transcript, and the child's last message
-python3 - "$DIR/done.json" <<'PY'
+python3 -I - "$DIR/done.json" <<'PY'
 import json, sys
 ev = json.load(open(sys.argv[1]))
 print("child session:", ev.get("session_id"))
