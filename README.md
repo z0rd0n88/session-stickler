@@ -4,6 +4,8 @@
 
 > The repository is **session-stickler**. Its handoff command keeps the name `session-switcher`, alongside `session-relay` and `session-airspace`.
 
+**How this differs from Agent Armada (a separate, private repo):** session-stickler is the plumbing: it runs Claude Code sessions and passes messages between them. Agent Armada is the agents, such as a watcher that reads job logs and files issues. The agents are meant to use this plumbing, but today they run without it. A session board is [designed](docs/ideas/session-board.md) and not built yet.
+
 ![Bash](https://img.shields.io/badge/bash-strict%20mode-4EAA25?logo=gnubash&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-informational?logo=linux&logoColor=white)
 ![tmux](https://img.shields.io/badge/runtime-tmux-1BB91F?logo=tmux&logoColor=white)
