@@ -5,7 +5,15 @@ description: Open a new Claude Code session from the current one, hand it a brie
 
 # Session Switcher
 
-Hands work to a fresh Claude Code session. It has two modes. **tmux mode** (the default in a terminal) starts the child in tmux and returns its first reply. **Desktop mode** (the default inside Claude Desktop) opens the child in Claude Desktop and returns nothing. Needs a shell and `python3`; tmux mode also needs `claude` and `tmux`.
+Hands work to a fresh Claude Code session. It picks one of three modes, first match wins: `SWITCH_MODE` if set; **inapp** when `CLAUDE_CODE_HOST_SESSION_ID` is set (you run in the app's Code tab); **desktop** when `CLAUDE_CODE_ENTRYPOINT=claude-desktop` (a Claude Desktop chat); otherwise **tmux**.
+
+| Mode | Starts the child by | Reply back | Exit |
+|---|---|---|---|
+| tmux | a tmux window running `claude` | yes, the child's first reply | 0 reply, 2 timeout |
+| desktop | opening a `claude://code/new` link | no | 0 |
+| inapp | nothing: the agent calls `mcp__ccd_session__start_session` (see **In-app mode**) | no, read it with the `mcp__ccd_session_mgmt__*` tools | 3 handoff |
+
+Needs a shell and `python3`; tmux mode also needs `claude` and `tmux`. Without them it exits 1 and names the other two modes.
 
 ## Steps
 
@@ -16,10 +24,19 @@ Hands work to a fresh Claude Code session. It has two modes. **tmux mode** (the 
 session-switcher handoff.md [workdir]
 ```
 
-   Set `CLAUDE_FLAGS="--dangerously-skip-permissions"` when the child must use tools unattended. `SWITCH_TIMEOUT` (seconds, default 180) bounds the wait. Give this Bash call a longer timeout than that (for example `timeout: 240000`); the Bash tool's default 120 s ends the call before `session-switcher` does. `SWITCH_MODE=tmux` or `SWITCH_MODE=desktop` overrides the default mode.
-3. If the output starts with `asked Claude Desktop to open`, follow **Desktop mode** below and stop here.
+   Set `CLAUDE_FLAGS="--dangerously-skip-permissions"` when the child must use tools unattended. `SWITCH_TIMEOUT` (seconds, default 180) bounds the wait. Give this Bash call a longer timeout than that (for example `timeout: 240000`); the Bash tool's default 120 s ends the call before `session-switcher` does. `SWITCH_MODE=tmux|desktop|inapp` overrides the detected mode.
+3. If the output starts with `asked Claude Desktop to open`, follow **Desktop mode** below and stop here. If it starts with `in-app handoff` and exits 3, follow **In-app mode** below and stop here.
 4. Otherwise read the output: `launched window=sw-<id>`, `child session: <id>`, `transcript: <path>`, and the child's last message. Relay the message to the user.
 5. The child stays open as window `sw-<id>`. Continue it with `session-relay send sw-<id> --wait "<prompt>"` (the `session-relay` skill), and close it with `session-relay kill sw-<id>`. In a terminal, `tmux attach -t handoff` also works; from Claude Desktop it does not.
+
+## In-app mode
+
+Bash cannot start an app session, so `session-switcher` stages the request and exits 3.
+
+1. Read `<dir>/inapp.json` (the path is on the `request:` line). It has `title`, `workdir`, `brief` and `prompt`.
+2. Load `mcp__ccd_session__start_session` with ToolSearch if it is not loaded. Call it with `initiation: "user_asked"` only if the user asked for the session to start now; otherwise `initiation: "offer"` (a title alone, and the user picks New session or Do it here). Use `title` from the file and `prompt` from the file. For `context: "fresh"` also pass a `background` of at least 80 characters.
+3. Tell the user the session's title. Its reply does not come back through bash. Read it with `mcp__ccd_session_mgmt__get_session` or `list_events`, and continue it with `mcp__ccd_session_mgmt__send_message`.
+4. `session-relay` and `session-airspace` do not see in-app sessions.
 
 ## Desktop mode
 

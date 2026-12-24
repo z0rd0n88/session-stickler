@@ -8,7 +8,17 @@
 #           starts subagents can take over 2 minutes. Run from Claude's Bash tool, give that call a
 #           longer timeout than this, e.g. 240000 ms: the tool's default 120 s cuts the wait short)
 #         SWITCH_RAM_WARN=85 (warn before launching when RAM use is at or above this percent)
-#         SWITCH_MODE=desktop|tmux (default: desktop when the parent runs in Claude Desktop; desktop opens the child there, no reply back)
+#         SWITCH_MODE=tmux|desktop|inapp   Mode, first match wins:
+#           1. SWITCH_MODE if set
+#           2. inapp when CLAUDE_CODE_HOST_SESSION_ID is set (the caller runs in the app's Code tab)
+#           3. desktop when CLAUDE_CODE_ENTRYPOINT=claude-desktop (a Claude Desktop chat)
+#           4. tmux otherwise
+#           tmux: child in a tmux window, reply comes back (exit 0; 2 on timeout)
+#           desktop: opens a claude://code/new link with the prompt pre-filled; no reply, exit 0
+#           inapp: cannot start the session from bash (only the app's tools can). Writes
+#             <dir>/brief.md and <dir>/inapp.json, prints the request, exits 3. The agent then calls
+#             mcp__ccd_session__start_session with that prompt; read the reply with the
+#             mcp__ccd_session_mgmt__* tools (get_session, list_events)
 #         SWITCH_ALLOW_TEMP=1 (launch even when the brief points into a session's scratchpad or task dirs)
 #         SWITCH_BG_SETTLE=10 (a first turn that ends with background work running, a shell, a
 #           monitor or a subagent, is followed to the turn Claude starts when it finishes; once some
@@ -16,7 +26,7 @@
 #           working at SWITCH_TIMEOUT: exit 2 with the reply so far)
 # Follow up:  session-relay send <window> --wait "..."    Watch:  session-relay read <window>
 set -euo pipefail
-case "${1:-}" in -h|--help|"") sed -n 2,17p "$0"; exit 0;; esac
+case "${1:-}" in -h|--help|"") sed -n "2,$(( $(grep -n '^set -euo' "$0" | cut -d: -f1) - 1 ))p" "$0"; exit 0;; esac
 BRIEF="$1"
 WORKDIR="$(cd "${2:-$PWD}" && pwd)"
 TIMEOUT="${SWITCH_TIMEOUT:-180}"
@@ -24,12 +34,16 @@ TIMEOUT="${SWITCH_TIMEOUT:-180}"
 BG_SETTLE="${SWITCH_BG_SETTLE:-10}"
 [[ "$BG_SETTLE" =~ ^[0-9]+$ ]] || { echo "SWITCH_BG_SETTLE must be a whole number of seconds, got: $BG_SETTLE" >&2; exit 1; }
 SESSION="${SWITCH_SESSION:-handoff}"
-MODE="${SWITCH_MODE:-tmux}"
-[ -z "${SWITCH_MODE:-}" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = claude-desktop ] && MODE=desktop
-case "$MODE" in desktop|tmux) ;; *) echo "SWITCH_MODE must be desktop or tmux, got: $MODE" >&2; exit 1;; esac
+MODE="${SWITCH_MODE:-}"
+if [ -z "$MODE" ]; then
+  if [ -n "${CLAUDE_CODE_HOST_SESSION_ID:-}" ]; then MODE=inapp
+  elif [ "${CLAUDE_CODE_ENTRYPOINT:-}" = claude-desktop ]; then MODE=desktop
+  else MODE=tmux; fi
+fi
+case "$MODE" in desktop|tmux|inapp) ;; *) echo "SWITCH_MODE must be tmux, desktop or inapp, got: $MODE" >&2; exit 1;; esac
 if [ "$MODE" = tmux ]; then
-  command -v claude >/dev/null || { echo "claude not on PATH" >&2; exit 1; }
-  command -v tmux   >/dev/null || { echo "tmux not on PATH" >&2; exit 1; }
+  command -v claude >/dev/null || { echo "claude not on PATH: tmux mode needs it. In the app's Code tab use SWITCH_MODE=inapp; in a Claude Desktop chat use SWITCH_MODE=desktop" >&2; exit 1; }
+  command -v tmux   >/dev/null || { echo "tmux not on PATH: tmux mode needs it. In the app's Code tab use SWITCH_MODE=inapp; in a Claude Desktop chat use SWITCH_MODE=desktop" >&2; exit 1; }
 fi
 command -v python3 >/dev/null || { echo "python3 not on PATH" >&2; exit 1; }
 test -s "$BRIEF" || { echo "brief missing or empty: $BRIEF" >&2; exit 1; }
@@ -82,6 +96,26 @@ if [ "$MODE" = desktop ]; then
   else xdg-open "$URL" || true; fi
   echo "no reply comes back in desktop mode; continue in Desktop (SWITCH_MODE=tmux gets the reply back)"
   exit 0
+fi
+
+# In-app: only the app's own tools (mcp__ccd_session__start_session) can start a session in the app,
+# and bash cannot call them. So stage the request in $DIR and exit 3; the agent makes the call.
+if [ "$MODE" = inapp ]; then
+  cp "$BRIEF" "$DIR/brief.md"
+  PROMPT="Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it."
+  python3 - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" "$NAME" <<'PY'
+import json, sys
+path, workdir, brief, prompt, title = sys.argv[1:]
+json.dump({"workdir": workdir, "brief": brief, "title": title, "prompt": prompt},
+          open(path, "w"), indent=2)
+PY
+  echo "in-app handoff: this shell cannot start an app session. The agent must call mcp__ccd_session__start_session"
+  echo "  title:  $NAME  (from $DIR/inapp.json)"
+  echo "  prompt: the \"prompt\" field in $DIR/inapp.json"
+  echo "  initiation: user_asked if the user asked for it to start now; otherwise offer"
+  echo "  request: $DIR/inapp.json   brief: $DIR/brief.md"
+  echo "no reply comes back through bash; read it with mcp__ccd_session_mgmt__get_session or list_events"
+  exit 3
 fi
 
 # 3. return channel: Claude pipes the Stop event JSON into the hook; it lands as done.json

@@ -14,6 +14,7 @@ export SWITCH_SESSION=smoke XDG_RUNTIME_DIR="$WORK/run"; mkdir -p "$XDG_RUNTIME_
 unset TMUX
 export FAKE_TAG="smoke-$$"   # names this run's fake background shells, so a parallel suite's are not touched
 unset CLAUDE_CODE_ENTRYPOINT   # a Desktop parent would put the switcher in desktop mode
+unset CLAUDE_CODE_HOST_SESSION_ID   # an app Code-tab parent would put the switcher in inapp mode
 pass=0; fail=0
 ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
@@ -400,6 +401,35 @@ for _ in $(seq 1 150); do [ -s inner.rc ] && break; sleep 0.2; done
   && ok "switcher inside another tmux server reads its child's status line there" || { bad "switcher inside tmux (rc $(cat inner.rc 2>/dev/null))"; cat inner.out; }
 tmux -L outer kill-server 2>/dev/null
 pkill -f "snapshot-bash-$FAKE_TAG" 2>/dev/null
+
+echo "session-switcher modes (SWITCH_MODE, app Code tab, Desktop, no tmux)"
+# The stub opener records the link instead of opening a window; WSL_DISTRO_NAME is cleared so the
+# script takes the xdg-open path, not explorer.exe.
+mkdir -p stub && printf '#!/bin/sh\necho "$1" > "%s/opened"\n' "$WORK" > stub/xdg-open && chmod +x stub/xdg-open
+printf 'mode brief\n' > modebrief.md
+windows() { tmux list-windows -t smoke -F '#{window_name}' 2>/dev/null | wc -l; }
+before=$(windows)
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke SWITCH_TIMEOUT=5 session-switcher modebrief.md 2>&1); rc=$?
+req=$(sed -n 's/^  request: //p' <<<"$out" | sed 's/ *brief:.*//')
+[ "$rc" -eq 3 ] && grep -q 'mcp__ccd_session__start_session' <<<"$out" && [ -s "$req" ] \
+  && grep -q '"prompt": "Work in' "$req" && grep -q '"title": "sw-' "$req" && [ "$(windows)" = "$before" ] \
+  && ok "app Code tab (CLAUDE_CODE_HOST_SESSION_ID) stages an inapp request, exit 3, starts no tmux window" \
+  || { bad "inapp handoff (rc $rc)"; echo "$out"; }
+out=$(env -u CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT=claude-desktop PATH="$WORK/stub:$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  WSL_DISTRO_NAME= SWITCH_TIMEOUT=5 session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^asked Claude Desktop to open' <<<"$out" && grep -q '^no reply comes back in desktop mode' <<<"$out" \
+  && grep -q 'claude://code/new' "$WORK/opened" \
+  && ok "Claude Desktop chat (CLAUDE_CODE_ENTRYPOINT) opens the link, exit 0" || { bad "desktop mode (rc $rc)"; echo "$out"; }
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke SWITCH_MODE=desktop PATH="$WORK/stub:$PATH" WSL_DISTRO_NAME= SWITCH_TIMEOUT=5 \
+  session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^asked Claude Desktop to open' <<<"$out" \
+  && ok "SWITCH_MODE=desktop overrides the app detection" || { bad "SWITCH_MODE overrides detection (rc $rc)"; echo "$out"; }
+mkdir -p notmux && ln -sf "$(command -v python3)" notmux/python3
+out=$(env -i PATH="$WORK/notmux" HOME="$HOME" SWITCH_MODE=tmux SWITCH_TIMEOUT=5 "$(command -v bash)" "$ROOT/bin/session-switcher" modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'SWITCH_MODE=inapp' <<<"$out" && grep -q 'SWITCH_MODE=desktop' <<<"$out" \
+  && ok "tmux mode with no claude/tmux on PATH exits 1 and names the other modes" || { bad "tmux missing error (rc $rc)"; echo "$out"; }
+out=$(SWITCH_MODE=bogus session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'tmux, desktop or inapp' <<<"$out" && ok "an unknown SWITCH_MODE is refused" || { bad "unknown SWITCH_MODE (rc $rc)"; echo "$out"; }
 
 echo
 echo "$pass passed, $fail failed"
