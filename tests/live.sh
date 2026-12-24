@@ -58,7 +58,7 @@ if [ "${1:-}" != --inner ]; then
 fi
 
 LIB="$ROOT/lib"
-pass=0; fail=0
+pass=0; fail=0; NOTSEEN=""; NOTSHOWN=""
 ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1${2:+   (screen: $OUT/$2.screen)}"; fail=$((fail + 1)); }
 
@@ -168,11 +168,26 @@ MARKER="$W/proj/marker"
 KEY=sk-ant-dummy-0000000000000000000000000000
 python3 "$W/api.py" "$W/port" "$OUT/api.log" "$MARKER" "$KEY" >"$OUT/api.err" 2>&1 &
 API=$!
+# descendants <pid>...: the pids and all their children, grandchildren and so on
+descendants() {
+  local p
+  for p in "$@"; do echo "$p"; descendants $(ps -o pid= --ppid "$p" 2>/dev/null); done
+}
 cleanup() {
+  local pids p alive
+  # The children keep writing under $W/home (telemetry) as they die: wait for them, then remove.
+  pids=$(descendants $(tmux list-panes -a -F '#{pane_pid}' 2>/dev/null))
   tmux kill-server 2>/dev/null
   kill "$API" 2>/dev/null
+  for _ in $(seq 50); do
+    alive=0
+    for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
+    [ "$alive" = 0 ] && break
+    sleep 0.1
+  done
   rm -rf "$W/home" "$W/proj" "$W/proj2" "$W/tmux" "$W/run" "$W/cctmp" "$W/api.py" "$W/port" "$W/brief.md" \
     "$W/runjob_footer.py" "$W/runjob_trust" "$W/broken" "$W/unknown"
+  rmdir "$W" 2>/dev/null   # empty when the evidence went to LIVE_OUT
 }
 trap cleanup EXIT
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
@@ -253,13 +268,25 @@ rows() { tmux display-message -p -t "$WIN" '#{pane_height}'; }
 # untouched <name> <text>: after a send of <text>, the same dialog is still open (same footer line),
 # and <text> is not on the screen or in its scrollback. A send that pastes and presses
 # Enter answers the dialog or opens the next one, and a child that quit leaves no pane to read.
+# Returns 0 for untouched, 1 for changed, 2 when it cannot judge (no footer in the saved screen, or
+# no pane to read), so a control cannot pass for the wrong reason.
 untouched() {
   local before after
-  sleep 2
-  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$1.after" 2>/dev/null || return 1
   before=$(python3 "$LIB/session_panes.py" dialog < "$OUT/$1.screen")
+  [ -n "$before" ] || return 2
+  sleep 2
+  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$1.after" 2>/dev/null || return 2
   after=$(python3 "$LIB/session_panes.py" dialog "$(rows)" < "$OUT/$1.after")
-  [ -n "$before" ] && [ "$after" = "$before" ] && ! grep -qF -- "$2" "$OUT/$1.after"
+  [ "$after" = "$before" ] && ! grep -qF -- "$2" "$OUT/$1.after"
+}
+# caught <name> <text> <what>: a control. The send that checks nothing must have changed the dialog.
+caught() {
+  untouched "$1" "$2"
+  case $? in
+    0) bad "control: a send that checks nothing left $3 untouched" "$1" ;;
+    1) ok "control: a send that checks nothing is caught on $3 (screen: $OUT/$1.after)" ;;
+    *) bad "control: could not judge $3 (no footer in $OUT/$1.screen, or no pane)" "$1" ;;
+  esac
 }
 # refused <name>: the dialog on screen must make send exit 5 before pasting, and leave it as it was.
 # A copy of the tools that knows no footer wording must refuse it too, for having no input box:
@@ -395,28 +422,37 @@ out=$(session-relay send "$NAME" "PROBE-draft must not be sent" 2>&1); rc=$?
 echo "  => send: exit $rc: $(head -n1 <<<"$out")"
 [ "$rc" -eq 5 ] && grep -q 'holding a draft' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
   && ok "draft: send exits 5 before pasting (holding a draft)" || bad "draft: send exit $rc" draft
-tmux capture-pane -p -t "$WIN" | grep -q 'PROBE-draft' && bad "draft: the prompt was pasted after it" draft || ok "draft: left as it was"
+sleep 2; tmux capture-pane -p -t "$WIN" > "$OUT/draft.after"
+grep -q 'a person was typing this' "$OUT/draft.after" && ! grep -q 'PROBE-draft' "$OUT/draft.after" \
+  && ok "draft: still in the box, nothing pasted after it" || bad "draft: changed by the send (see $OUT/draft.after)" draft
 tmux send-keys -t "$WIN" C-u; sleep 1
+# inline <name>: a permission request that arrives 8 s late, over a draft typed by hand, is drawn
+# above the box (2.1.356 and later). send must refuse it on its hint, and its command must not run.
+inline() {
+  local n=$1 late="$MARKER-late" out rc
+  rm -f "$late"
+  prompt DO-LATEPERM
+  sleep 2; tmux send-keys -t "$WIN" -l 'a person was typing this'
+  if wait_screen 'Send or clear' "$n" 30; then
+    tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$n.history"
+    python3 "$LIB/session_panes.py" inputbox "$(rows)" < "$OUT/$n.history" \
+      && bad "$n: taken for the input box" "$n" || ok "$n: not taken for the input box"
+    out=$(session-relay send "$NAME" "PROBE-$n must not be sent" 2>&1); rc=$?
+    echo "  => send: exit $rc: $(head -n1 <<<"$out")"
+    [ "$rc" -eq 5 ] && grep -q 'Send or clear your message to answer' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+      && ok "$n: send exits 5 on its hint, before pasting" || bad "$n: send exit $rc, hint not matched" "$n"
+    sleep 2; tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/$n.after"
+    grep -q 'Send or clear' "$OUT/$n.after" && ! grep -q "PROBE-$n" "$OUT/$n.after" && [ ! -e "$late" ] \
+      && ok "$n: still waiting, untouched, its command not run" || bad "$n: changed by the send" "$n"
+  fi
+  tmux send-keys -t "$WIN" C-u; sleep 1.5; back
+  [ ! -e "$late" ] && ok "$n: dismissed without running its command" || bad "$n: its command RAN" "$n"
+  wait_idle "$n"
+}
 echo "a permission prompt that arrives over a draft (drawn above the box)"
-prompt DO-LATEPERM
-sleep 2; tmux send-keys -t "$WIN" -l 'a person was typing this'
-LATE="$MARKER-late"
-if wait_screen 'to answer' inline-permission 30; then
-  tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/inline-permission.history"
-  python3 "$LIB/session_panes.py" inputbox "$(rows)" < "$OUT/inline-permission.history" \
-    && bad "inline-permission: taken for the input box" inline-permission || ok "inline-permission: not taken for the input box"
-  out=$(session-relay send "$NAME" "PROBE-inline must not be sent" 2>&1); rc=$?
-  echo "  => send: exit $rc: $(head -n1 <<<"$out")"
-  [ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" \
-    && ok "inline-permission: send exits 5 before pasting" || bad "inline-permission: send exit $rc" inline-permission
-  sleep 2; tmux capture-pane -p -S -60 -t "$WIN" > "$OUT/inline-permission.after"
-  grep -q 'to answer' "$OUT/inline-permission.after" && ! grep -q 'PROBE-inline' "$OUT/inline-permission.after" \
-    && [ ! -e "$LATE" ] && ok "inline-permission: still waiting, untouched, its command not run" \
-    || bad "inline-permission: changed by the send" inline-permission
-fi
-tmux send-keys -t "$WIN" C-u; sleep 1.5; back
-[ ! -e "$LATE" ] && ok "inline-permission: dismissed without running its command" || bad "inline-permission: its command RAN"
-wait_idle "the inline permission prompt"
+inline inline-permission
+echo "the same in a 34-column pane, where its hint wraps between \"to\" and \"answer\""
+size 34 24; inline inline-narrow; size 80 24
 
 # ---- dialogs
 echo "permission prompt"
@@ -485,8 +521,7 @@ prompt DO-PERMISSION
 if wait_screen 'Do you want to proceed' broken-permission; then
   out=$("$W/broken/bin/session-relay" send "$NAME" "CONTROL-permission" 2>&1); rc=$?
   echo "  => broken send: exit $rc: $(head -n1 <<<"$out")"
-  untouched broken-permission CONTROL-permission && bad "control: a send that checks nothing left the permission prompt untouched" broken-permission \
-    || ok "control: a send that checks nothing is caught on the permission prompt (it answered it)"
+  caught broken-permission CONTROL-permission "the permission prompt"
   echo "  => marker after the broken send: $([ -e "$MARKER" ] && echo present || echo absent) (pasted text turns that Enter into feedback)"
 fi
 wait_idle "the broken send on the permission prompt"; back
@@ -495,8 +530,20 @@ if wait_screen 'Select model' broken-model; then
   tmux send-keys -t "$WIN" Down; sleep 1; tmux capture-pane -p -t "$WIN" > "$OUT/broken-model.screen"
   out=$("$W/broken/bin/session-relay" send "$NAME" "CONTROL-model" 2>&1); rc=$?
   echo "  => broken send: exit $rc: $(head -n1 <<<"$out")"
-  untouched broken-model CONTROL-model && bad "control: a send that checks nothing left /model untouched" broken-model \
-    || ok "control: a send that checks nothing is caught on /model (screen: $OUT/broken-model.after)"
+  caught broken-model CONTROL-model /model
+fi
+back; back
+# On /permissions a send that pastes and presses Enter has been seen to leave the panel as it was
+# and write no settings file: then only send's exit code and message protect it. Say so, not fail.
+prompt /permissions
+if wait_screen 'Recently' broken-permissions; then
+  out=$("$W/broken/bin/session-relay" send "$NAME" "CONTROL-permissions" 2>&1); rc=$?
+  echo "  => broken send: exit $rc: $(head -n1 <<<"$out")"
+  untouched broken-permissions CONTROL-permissions; rc=$?
+  if [ "$rc" -eq 1 ]; then ok "control: a send that checks nothing is caught on /permissions"
+  elif [ "$rc" -eq 0 ]; then NOTSHOWN="$NOTSHOWN /permissions"
+    echo "  => /permissions looked the same after it: the untouched check is not shown to fail there"
+  else bad "control: could not judge /permissions" broken-permissions; fi
 fi
 back; back
 echo "  => default model after it: $(default_model); its text reached the model by now: $(grep -q CONTROL-permission "$OUT/api.log" && echo yes || echo no)"
@@ -516,6 +563,8 @@ if wait_screen 'Select model' control-model; then
   if tmux capture-pane -p -t "$WIN" | grep -q 'Switch model'; then
     wait_screen 'Switch model' switch-model && refused switch-model
     tmux send-keys -t "$WIN" Enter; sleep 3
+  else
+    NOTSEEN="$NOTSEEN \"Switch model?\" (so it was not refused this run)"
   fi
 fi
 [ "$(default_model)" = haiku ] && ok "control: Enter on /model does change the default (now haiku)" || bad "control: default model is '$(default_model)', not haiku" control-model
@@ -533,6 +582,8 @@ echo "NOT CHECKED (needs a signed-in account or is not driven here): login and u
 echo "question and plan-approval menus, /resume, fullscreen mode, a real model's output."
 echo "NOT CHECKED on a real screen (tests/smoke.sh covers them with the fake): the limit on lines under"
 echo "the input box, and send's second check, for a dialog that opens between the paste and Enter."
+[ -z "$NOTSEEN" ] || echo "NOT SEEN this run:$NOTSEEN"
+[ -z "$NOTSHOWN" ] || echo "NOT SHOWN: a send that checks nothing changed nothing visible on:$NOTSHOWN; there only its exit code and message are checked"
 [[ "$FORMS" == *scrolled* ]] || echo "NOT SEEN this run: a draft that scrolls inside the box (\"↑ N more\"); forms seen:$FORMS"
 echo "$pass passed, $fail failed"
 if [ "$fail" -eq 0 ] && [ "$RJ" = 1 ]; then
