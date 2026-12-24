@@ -17,8 +17,8 @@
 #           desktop: opens a claude://code/new link with the prompt pre-filled; no reply, exit 0
 #           inapp: cannot start the session from bash (only the app's tools can). Writes
 #             <dir>/brief.md and <dir>/inapp.json, prints the request, exits 3. The agent then calls
-#             mcp__ccd_session__start_session with that prompt; read the reply with the
-#             mcp__ccd_session_mgmt__* tools (get_session, list_events)
+#             mcp__ccd_session__start_session with that prompt; read the reply with
+#             mcp__ccd_session_mgmt__list_events
 #         SWITCH_ALLOW_TEMP=1 (launch even when the brief points into a session's scratchpad or task dirs)
 #         SWITCH_BG_SETTLE=10 (a first turn that ends with background work running, a shell, a
 #           monitor or a subagent, is followed to the turn Claude starts when it finishes; once some
@@ -104,18 +104,19 @@ fi
 if [ "$MODE" = inapp ]; then
   cp "$BRIEF" "$DIR/brief.md"
   PROMPT="Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it."
-  python3 -I - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" "$NAME" <<'PY'
+  python3 -I - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" <<'PY'
 import json, sys
-path, workdir, brief, prompt, title = sys.argv[1:]
-json.dump({"workdir": workdir, "brief": brief, "title": title, "prompt": prompt},
+path, workdir, brief, prompt = sys.argv[1:]
+json.dump({"workdir": workdir, "brief": brief, "prompt": prompt},
           open(path, "w"), indent=2)
 PY
   echo "in-app handoff: this shell cannot start an app session. The agent must call mcp__ccd_session__start_session"
-  echo "  title:  $NAME  (from $DIR/inapp.json)"
+  echo "  title:  a short name for the task (under 60 characters)"
   echo "  prompt: the \"prompt\" field in $DIR/inapp.json"
+  echo "  cwd:    $WORKDIR  (pass it when this session's project is another folder)"
   echo "  initiation: user_asked if the user asked for it to start now; otherwise offer"
   echo "  request: $DIR/inapp.json   brief: $DIR/brief.md"
-  echo "no reply comes back through bash; read it with mcp__ccd_session_mgmt__get_session or list_events"
+  echo "no reply comes back through bash; read it with mcp__ccd_session_mgmt__list_events"
   exit 3
 fi
 
@@ -126,15 +127,17 @@ printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat > %s/done.j
 Q="'$(sed "s/'/'\\\\''/g" "$BRIEF")'"
 
 # 5. a tmux server whose environment does not say "you are inside Claude Code"
-SCRUB=$(env | grep -o '^CLAUDE[A-Z_]*=' | sed 's/=$//; s/^/-u /')
+SCRUB=$(env | grep -o '^CLAUDE[A-Z_]*=' | sed 's/=$//; s/^/-u /' || true)   # none set: a plain terminal
 tmux has-session -t "$SESSION" 2>/dev/null || env $SCRUB tmux new-session -d -s "$SESSION"
 
 # 6. launch: identity in env, brief in argv. The trailing `; :` keeps the pane's shell alive as
 #    claude's parent. Without it the shell execs claude, claude becomes the pane process, and tmux
 #    sends SIGCONT to a stopped pane process at once, so session-airspace could never hold it.
+#    `env -u`: a tmux server something else started from the app passes these on, and the child's
+#    own session-switcher would then pick inapp or desktop.
 WIN=$(tmux new-window -dP -t "$SESSION" -n "$NAME" -c "$WORKDIR" \
   -e SWITCH_ID="$ID" -e SWITCH_DIR="$DIR" -e SWITCH_PARENT="$PARENT" \
-  "claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
+  "env -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
 echo "launched  window=$NAME ($WIN)  workdir=$WORKDIR  dir=$DIR"
 echo "watch:    session-relay read $NAME   (in a terminal: tmux attach -t $SESSION)"
 

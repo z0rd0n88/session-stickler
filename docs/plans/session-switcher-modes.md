@@ -31,7 +31,7 @@
 ## Steps
 
 1. `bin/session-switcher`: mode detection above; `inapp` branch; tmux-missing error names alternatives; help text from header.
-2. `skills/session-switcher/SKILL.md`: mode table; step for exit 3 (call `mcp__ccd_session__start_session` with the prompt in `inapp.json`; reply then via `mcp__ccd_session_mgmt__get_session` / `list_events`).
+2. `skills/session-switcher/SKILL.md`: mode table; step for exit 3 (call `mcp__ccd_session__start_session` with the prompt in `inapp.json`; reply then via `mcp__ccd_session_mgmt__list_events`).
 3. `README.md`: usage row, env list, exit codes.
 4. `tests/smoke.sh`: unset `CLAUDE_CODE_HOST_SESSION_ID` in the harness; new checks for each mode, the desktop path (stub `xdg-open`), the inapp handoff (no tmux window created), explicit override, and tmux-missing error.
 
@@ -44,9 +44,8 @@
 ## Out of scope
 
 - Forking a session with its context: no bash-reachable mechanism; `session-switcher` spawns from a brief only.
-- Managing in-app or Desktop sessions after spawn (send, list, stop): use the `mcp__ccd_session_mgmt__*` tools. The skill lists which tool does what.
+- Managing in-app or Desktop sessions after spawn (send, list, stop): use the `mcp__ccd_session_mgmt__*` tools.
 - `session-relay`, `session-airspace`, `session-cards`: unchanged.
-- Commit and push: not done without the user's approval.
 
 ## Unknowns
 

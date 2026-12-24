@@ -57,7 +57,7 @@ A `<target>` is the TARGET column of `session-relay list`: `session:index` on th
 
 ### The handoff protocol
 
-`session-switcher` copies the mechanism of Orca's `worktree create --agent claude --prompt`. The brief travels as **one shell argument**. The child's identity travels in **environment variables**. The reply comes back through Claude's **`Stop` hook**.
+In tmux mode, `session-switcher` copies the mechanism of Orca's `worktree create --agent claude --prompt`. The brief travels as **one shell argument**. The child's identity travels in **environment variables**. The reply comes back through Claude's **`Stop` hook**.
 
 ```mermaid
 sequenceDiagram
@@ -120,12 +120,12 @@ flowchart LR
 
 ## Engineering highlights
 
-- **Input is checked before anything starts.** `session-switcher` refuses a brief that is missing or empty, or whose first byte is `-`. Such a brief would reach `claude` as a flag rather than a prompt. It also confirms that `claude` and `tmux` are on `PATH` before creating any state.
+- **Input is checked before anything starts.** `session-switcher` refuses a brief that is missing or empty, or whose first byte is `-`. Such a brief would reach `claude` as a flag rather than a prompt. In tmux mode it also confirms that `claude` and `tmux` are on `PATH` before creating any state.
 - **Quoting is tested, not assumed.** A brief that contains `It's`, `"…"`, `$HOME`, `` `cmd` ``, `; rm -rf x` and several lines arrives as exactly one argument (`argc = 1`), with its content unchanged.
 - **Trust dialog: auto-answered only for the parent's own folder.** Claude asks for confirmation before working in an unseen folder. The script answers that dialog by screen-scraping the pane, the same trick Orca's daemon uses, **only when `workdir` equals the parent's `$PWD`**. A folder the parent is already working in is implicitly trusted. Any other folder times out with exit `2`, and a human answers by hand. A source comment marks the scrape for removal if `claude` gains a `--trust` flag.
 - **Hooks instead of polling the screen for results.** The reply is the structured `Stop` event (`session_id`, `transcript_path`, `last_assistant_message`). It is not scraped terminal text.
 - **No daemon, no extra services.** Three Bash scripts in `set -euo pipefail` plus a small shared helper (`lib/`). They need `python3` only for JSON and `/proc` parsing, and keep all state in tmux plus one temp directory per handoff (and one file listing the guard's own holds).
-- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 111 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
+- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 121 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
 - **Desktop-aware.** `session-relay` exists because a parent hosted by Claude Desktop has no TTY. The design notes record the evidence: `tty` reports `not a tty`, and `CLAUDE_CODE_DESKTOP_APP_VERSION` is set.
 - **Skills-first.** Each tool has a `SKILL.md` that tells Claude when and how to call it, so "hand this off" becomes something the agent does by itself.
 
@@ -194,7 +194,7 @@ session-airspace guard --threshold 90 --once         # a single check at 90%, th
 ## Testing
 
 ```bash
-tests/smoke.sh      # 111 checks; prints "111 passed, 0 failed"
+tests/smoke.sh      # 121 checks; prints "121 passed, 0 failed"
 ```
 
 It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. It covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
@@ -203,7 +203,7 @@ It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claud
 
 | Skill | Triggers on | Teaches Claude to |
 |---|---|---|
-| [`session-switcher`](skills/session-switcher/SKILL.md) | "hand this off", "start a new session with this", "switch sessions" | write a self-contained brief, launch, and pass the child's reply on to the user |
+| [`session-switcher`](skills/session-switcher/SKILL.md) | "hand this off", "start a new session with this", "switch sessions" | write a self-contained brief, launch, and in tmux mode pass the child's reply on to the user |
 | [`session-relay`](skills/session-relay/SKILL.md) | checking on or following up with a handed-off session, including from Claude Desktop | list children, send a follow-up and wait for the reply, read, close |
 | [`session-airspace`](skills/session-airspace/SKILL.md) | high RAM with parallel sessions, or "pause / resume that session" | inspect states, hold, release, or run the guard |
 
@@ -223,14 +223,14 @@ These trade-offs are deliberate and documented in the code and skills:
 ```text
 session-stickler/
 ├── bin/
-│   ├── session-switcher      # spawn a child session, return its first reply
+│   ├── session-switcher      # open a child session; tmux mode returns its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions
 │   └── session-airspace      # RAM monitor + SIGSTOP/SIGCONT holding patterns
 ├── lib/
 │   ├── session_panes.py      # finds Claude children in tmux, process trees, RAM, done.json
 │   └── session-common.sh     # target resolution and hold/release, shared by relay and airspace
 ├── tests/
-│   ├── smoke.sh              # 111 checks across all three tools (tmux + python3, no account)
+│   ├── smoke.sh              # 121 checks across all three tools (tmux + python3, no account)
 │   └── fake-bin/claude       # stand-in claude that answers "echo: <prompt>" and fires the Stop hook
 ├── skills/
 │   ├── session-switcher/SKILL.md
