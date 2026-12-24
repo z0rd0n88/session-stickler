@@ -453,6 +453,18 @@ echo "a permission prompt that arrives over a draft (drawn above the box)"
 inline inline-permission
 echo "the same in a 34-column pane, where its hint wraps between \"to\" and \"answer\""
 size 34 24; inline inline-narrow; size 80 24
+echo "two prompts queued behind a busy turn"
+prompt DO-SLOW; sleep 2
+out=$(session-relay send "$NAME" "QUEUED-one" 2>&1); rc1=$?
+sleep 1.5; tmux capture-pane -p -t "$WIN" > "$OUT/queued.screen"; parsed queued
+out=$(session-relay send "$NAME" "QUEUED-two" 2>&1); rc2=$?
+echo "  => sends: exit $rc1 and $rc2: $(head -n1 <<<"$out")"
+grep -q 'queued messages' "$OUT/queued.screen" || echo "  => no queued-messages placeholder seen this run"
+[ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] && ok "queued: both sends to a busy child are queued" || bad "queued: exits $rc1 and $rc2" queued
+wait_idle "the queued prompts"
+for _ in $(seq 50); do grep -q 'QUEUED-two' "$OUT/api.log" && break; sleep 0.2; done
+grep -q 'QUEUED-one' "$OUT/api.log" && grep -q 'QUEUED-two' "$OUT/api.log" \
+  && ok "queued: both reached the model" || bad "queued: not both reached the model" queued
 
 # ---- dialogs
 echo "permission prompt"

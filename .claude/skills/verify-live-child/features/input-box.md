@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-A long draft at 80x24 and at 80x12, a long session name at 40 columns (with a short and a long draft), a draft that quotes a dialog footer, a prompt starting with `!`, bash mode and a draft typed by hand (both refused), and a permission prompt that arrives over a draft.
+A long draft at 80x24 and at 80x12, a long session name at 40 columns (with a short and a long draft), a draft that quotes a dialog footer, a prompt starting with `!`, bash mode and a draft typed by hand (both refused), a permission prompt that arrives over a draft (at 80 and at 34 columns), and two prompts queued behind a busy turn.
 
 ## How to get to it (user POV)
 
@@ -19,4 +19,5 @@ Each draft is pasted by hand, its screen saved as `<name>.screen` and the screen
 - Two Ctrl-C in a row quit Claude Code: clear a draft with one.
 - `/rename` must run on an empty box, or it is appended to the draft.
 - `send` pastes only into an empty box ("holding a draft" otherwise), so a person's draft is never sent with the prompt.
-- On 2.1.356 a permission prompt that arrives while the box holds a draft is drawn above the box, which stays, with "Send or clear your message to answer" and no `esc to` footer. `input_box` refuses that hint. The stand-in's `DO-LATEPERM` asks 8 s late so a draft can be typed first.
+- On 2.1.356 a permission prompt that arrives while the box holds a draft is drawn above the box, which stays, with "Send or clear your message to answer" and no `esc to` footer. `input_box` refuses that hint. In a 34-column pane it wraps between "to" and "answer", sometimes with a blank line before the rule, so the lines above the box are joined before matching. A question menu uses the same hint. The stand-in's `DO-LATEPERM` asks 8 s late so a draft can be typed first.
+- While a prompt is queued, the empty box shows the placeholder "Press up to edit queued messages" (after a no-break space). `send` counts it as empty, so a second queued send works.
