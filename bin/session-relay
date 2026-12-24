@@ -59,16 +59,23 @@ pane_rows() { tm display-message -p -t "$T_PANE_ID" '#{pane_height}' 2>/dev/null
 # on a screen it knows; new dialog wording is refused, not missed. `blocked empty`, the check
 # before the paste, also wants the box empty: Enter would send a draft already there along with the
 # prompt, and a permission prompt that arrives over a draft is drawn above the box, not in its place.
+# One capture and one parser call, so the screen judged is as close to the Enter as it can be.
+# $why says what Enter would do there.
 blocked() {
-  local text rows
-  dlg=$(dialog_line) && { dlg="showing a dialog (${dlg#"${dlg%%[![:space:]]*}"})"; return 0; }
-  text=$(pane_text); rows=$(pane_rows)
-  if ! python3 "$LIB/session_panes.py" inputbox "$rows" <<<"$text"; then
-    dlg="showing a screen with no input box (a dialog this version does not know?)"; return 0
-  fi
-  [ "${1:-}" = empty ] || return 1
-  python3 "$LIB/session_panes.py" emptybox "$rows" <<<"$text" && return 1
-  dlg="holding a draft in its input box (Enter would send it along with the prompt)"
+  local v
+  v=$(pane_text | python3 "$LIB/session_panes.py" verdict "$(pane_rows)")
+  why="Enter would pick its highlighted option, which on a permission prompt approves the command."
+  case "$v" in
+    "dialog "*) dlg="showing a dialog (${v#dialog })" ;;
+    answer) dlg='showing a prompt above its input box ("Send or clear your message to answer")'
+            why="Enter would send the text in the box and leave that prompt waiting with its first option ready." ;;
+    empty) return 1 ;;
+    draft) [ "${1:-}" = empty ] || return 1
+           dlg="holding a draft in its input box"
+           why="Enter would send that text along with the prompt. Send it or clear it (Ctrl-C once) in a terminal first." ;;
+    *) dlg="showing a screen with no input box (a dialog this version does not know?)"
+       why="Enter is pressed only on the normal input box; something else is open." ;;
+  esac
 }
 
 # busy: the child is in a turn: its state is `working` (Claude Code's "esc to interrupt" footer, or
@@ -118,6 +125,9 @@ cmd_send() {
   # A leading "!" switches Claude Code's input box to bash mode: Enter would run the rest as a shell
   # command, and the box would stay in bash mode for later prompts.
   [ "${text:0:1}" != "!" ] || { echo 'error: a prompt starting with "!" would run as a shell command in the child; nothing was sent. Start it with other text.' >&2; exit 1; }
+  # Claude Code takes a backslash before Enter as "new line", so such a prompt is never submitted
+  # and stays in the box.
+  [ "${text: -1}" != "\\" ] || { echo 'error: a prompt ending in "\" would not be submitted (Claude Code reads \ then Enter as a new line); nothing was sent. End it with other text.' >&2; exit 1; }
 
   resolve_target "$target"
   if [ "$T_STATE" = held ]; then
@@ -150,7 +160,7 @@ cmd_send() {
 
   if blocked empty; then
     echo "error: $T_TARGET is $dlg; nothing was sent." >&2
-    echo "Enter would pick its highlighted option, which on a permission prompt approves the command." >&2
+    echo "$why" >&2
     echo "See it with: session-relay read $T_TARGET. Answer it in a terminal (tmux -L $T_SOCKET attach -t $(sed 's|^.*/||; s|:[^:]*$||' <<<"$T_TARGET"))." >&2
     exit 5
   fi
