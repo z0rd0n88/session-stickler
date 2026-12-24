@@ -73,7 +73,7 @@ sequenceDiagram
     S->>F: write settings.json with Stop hook "cat > done.json"
     S->>T: create session if absent, with CLAUDE* vars unset
     S->>T: new-window -e SWITCH_ID / SWITCH_DIR / SWITCH_PARENT
-    T->>C: sh -c "claude $CLAUDE_FLAGS --settings settings.json 'brief'; :"
+    T->>C: sh -c "env -u ... claude $CLAUDE_FLAGS --settings settings.json 'brief'; :"
     loop every 1s until done.json or SWITCH_TIMEOUT
         S->>T: capture-pane, look for trust dialog
         opt workdir is the parent's own $PWD
@@ -89,11 +89,11 @@ Step by step:
 1. **Private rendezvous directory.** `mktemp -d` under `$XDG_RUNTIME_DIR` (falling back to `/tmp`) creates a mode `0700` directory. Its basename becomes `SWITCH_ID`.
 2. **Return channel.** A generated `settings.json` registers a `Stop` hook that pipes the event JSON into `done.json`. The child is started with `--settings`, so the user's own config is left untouched.
 3. **Brief as a single argv.** The file is POSIX single-quoted (`'` becomes `'\''`). Quotes, `$VARS`, backticks, `;` and newlines therefore reach `claude` literally, as one argument.
-4. **Clean child environment.** When the script creates the tmux session, it unsets every `CLAUDE*` variable first, so the child does not think it is nested. It receives `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` (the parent's `CLAUDE_CODE_SESSION_ID`, or `$PPID` as a fallback).
-5. **A shell stays between tmux and `claude`.** The window runs `claude ...; :`. The trailing `:` stops the shell from `exec`-ing `claude`, so `claude` is the shell's child, not the pane's own process. That matters for holds: tmux sends `SIGCONT` to any pane process that stops (`server_child_stopped` in tmux's `server.c`), which silently undid every `SIGSTOP` before this change. The window is named `sw-<id>`, so it keeps one stable name while other windows open and close.
+4. **Clean child environment.** When the script creates the tmux session, it unsets every `CLAUDE*` variable first. Each launch also unsets the ones that mark a nested or app session, in case something else started the tmux server. So the child does not think it is nested. It receives `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` (the parent's `CLAUDE_CODE_SESSION_ID`, or `$PPID` as a fallback).
+5. **A shell stays between tmux and `claude`.** The window runs `env -u ... claude ...; :`. The trailing `:` stops the shell from `exec`-ing `claude`, so `claude` is the shell's child, not the pane's own process. That matters for holds: tmux sends `SIGCONT` to any pane process that stops (`server_child_stopped` in tmux's `server.c`), which silently undid every `SIGSTOP` before this change. The window is named `sw-<id>`, so it keeps one stable name while other windows open and close.
 6. **Bounded wait.** The script polls once per second for up to `SWITCH_TIMEOUT` seconds (default 180: a child that reads a long brief and starts subagents can take over two minutes to reply), then parses `done.json` with `python3`. Run from Claude Code's Bash tool, give that call a longer timeout than `SWITCH_TIMEOUT` (for example `240000` ms); the tool's own default is 120 s and would cut the wait short. On timeout it exits `2`, and the child keeps running. The child stays alive in its tmux window afterwards; continue the conversation with `session-relay send sw-<id> --wait "..."`. Before launching, it warns when RAM use is already at `SWITCH_RAM_WARN` percent or more. If the first turn leaves work running in the background (a shell, a monitor or a subagent), it keeps waiting, within `SWITCH_TIMEOUT`, for the turn Claude starts when that work finishes, and prints that reply (still working at the timeout: exit `2`, with the reply so far). It also refuses a brief that points into a Claude session's scratchpad or task-output dirs (`<tmp>/claude-<uid>/<project>/<session-uuid>/...`), naming each path: those dirs belong to the launching session and can be gone by the time the child reads them. Copy the files somewhere durable and point the brief there, or set `SWITCH_ALLOW_TEMP=1` to launch anyway.
 
-**Exit codes:** `0` means the reply was printed. `1` means a precondition failed (missing `claude`/`tmux`, or a bad brief). `2` means the wait timed out; the child is still running.
+**Exit codes in tmux mode:** `0` means the reply was printed. `1` means a precondition failed (missing `claude`/`tmux`, or a bad brief). `2` means the wait timed out; the child is still running.
 
 ### Operating the fleet
 

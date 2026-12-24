@@ -114,7 +114,7 @@ PY
   echo "  title:  a short name for the task (under 60 characters)"
   echo "  prompt: the \"prompt\" field in $DIR/inapp.json"
   echo "  cwd:    $WORKDIR  (pass it when this session's project is another folder)"
-  echo "  initiation: user_asked if the user asked for it to start now; otherwise offer"
+  echo "  initiation: user_asked if the user asked for it to start now; offer if they only named the task; own_initiative if it is your idea"
   echo "  request: $DIR/inapp.json   brief: $DIR/brief.md"
   echo "no reply comes back through bash; read it with mcp__ccd_session_mgmt__list_events"
   exit 3
@@ -133,11 +133,11 @@ tmux has-session -t "$SESSION" 2>/dev/null || env $SCRUB tmux new-session -d -s 
 # 6. launch: identity in env, brief in argv. The trailing `; :` keeps the pane's shell alive as
 #    claude's parent. Without it the shell execs claude, claude becomes the pane process, and tmux
 #    sends SIGCONT to a stopped pane process at once, so session-airspace could never hold it.
-#    `env -u`: a tmux server something else started from the app passes these on, and the child's
-#    own session-switcher would then pick inapp or desktop.
+#    `env -u`: a tmux server something else started from inside Claude passes these on; the child would
+#    look nested, and its own session-switcher would pick inapp or desktop.
 WIN=$(tmux new-window -dP -t "$SESSION" -n "$NAME" -c "$WORKDIR" \
   -e SWITCH_ID="$ID" -e SWITCH_DIR="$DIR" -e SWITCH_PARENT="$PARENT" \
-  "env -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
+  "env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
 echo "launched  window=$NAME ($WIN)  workdir=$WORKDIR  dir=$DIR"
 echo "watch:    session-relay read $NAME   (in a terminal: tmux attach -t $SESSION)"
 

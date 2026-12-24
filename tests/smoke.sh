@@ -420,7 +420,7 @@ out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke CLAUDE_CODE_ENTRYPOINT=claude-desk
 req=$(sed -n 's/^  request: //p' <<<"$out" | sed 's/ *brief:.*//')
 [ "$rc" -eq 3 ] && grep -q '^in-app handoff.*mcp__ccd_session__start_session' <<<"$out" && [ -s "$req" ] \
   && grep -qF "\"prompt\": \"Work in $WORK. Read ${req%/*}/brief.md and" "$req" && cmp -s modebrief.md "${req%/*}/brief.md" \
-  && grep -qF "  cwd:    $WORK " <<<"$out" && [ "$(windows)" = "$before" ] \
+  && grep -qF "  cwd:    $WORK " <<<"$out" && grep -q 'mcp__ccd_session_mgmt__list_events' <<<"$out" && [ "$(windows)" = "$before" ] \
   && ok "app Code tab (CLAUDE_CODE_HOST_SESSION_ID) stages an inapp request, exit 3, starts no tmux window" \
   || { bad "inapp handoff (rc $rc)"; echo "$out"; }
 out=$(env -u CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT=claude-desktop PATH="$WORK/stub:$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
@@ -445,14 +445,15 @@ out=$(env -i PATH="$PATH" HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" XDG_RUNTIME_DI
 [ "$rc" -eq 0 ] && grep -q '^echo: mode brief' <<<"$out" \
   && ok "launches from a terminal with no CLAUDE variables" || { bad "plain terminal (rc $rc)"; echo "$out"; }
 # a tmux server started from the app passes its variables to every new window
-tmux set-environment -g CLAUDE_CODE_HOST_SESSION_ID local_leak; tmux set-environment -g CLAUDE_CODE_ENTRYPOINT claude-desktop
+leaks="CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT"
+for v in $leaks; do tmux set-environment -g "$v" leak; done
 out=$(SWITCH_TIMEOUT=20 session-switcher modebrief.md 2>&1); rc=$?
-tmux set-environment -gu CLAUDE_CODE_HOST_SESSION_ID; tmux set-environment -gu CLAUDE_CODE_ENTRYPOINT
+for v in $leaks; do tmux set-environment -gu "$v"; done
 win=$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' <<<"$out")
 shell_pid=$(tmux display -p -t "smoke:$win" '#{pane_pid}'); child=$(pgrep -P "$shell_pid" | head -1)
 [ "$rc" -eq 0 ] && [ -r "/proc/$child/environ" ] && grep -qz '^SWITCH_ID=' "/proc/$child/environ" \
-  && ! grep -qzE '^CLAUDE_CODE_(HOST_SESSION_ID|ENTRYPOINT)=' "/proc/$child/environ" \
-  && ok "the child does not inherit the app's variables from the tmux server" || { bad "leaked app variables (rc $rc, child $child)"; echo "$out"; }
+  && ! grep -qz '=leak$' "/proc/$child/environ" \
+  && ok "the child does not inherit Claude's variables from the tmux server" || { bad "leaked app variables (rc $rc, child $child)"; echo "$out"; }
 mkdir -p notmux && ln -sf "$(command -v python3)" notmux/python3
 out=$(env -i PATH="$WORK/notmux" HOME="$HOME" SWITCH_MODE=tmux SWITCH_TIMEOUT=5 "$(command -v bash)" "$ROOT/bin/session-switcher" modebrief.md 2>&1); rc=$?
 [ "$rc" -eq 1 ] && grep -q 'SWITCH_MODE=inapp' <<<"$out" && grep -q 'SWITCH_MODE=desktop' <<<"$out" \
