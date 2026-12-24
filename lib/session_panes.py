@@ -368,8 +368,14 @@ def box_rules(lines):
 DRAFT_RE = re.compile(r"^(  |$)")   # a draft's second and later lines are indented two spaces
 # A permission prompt that arrives while the box holds a draft (2.1.356) is drawn above the box,
 # which stays, with this hint just above the top rule: "Send or clear your message to answer".
-ANSWER_RE = re.compile(r"\bto answer\b", re.IGNORECASE)
-ANSWER_ABOVE = 3
+# The hint wraps in a narrow pane ("...your message to" / "answer · ctrl+s to stash" at 34 columns,
+# sometimes with a blank line before the rule), so the lines above the box are joined before
+# matching, and the hint's own words are matched, not "to answer", which a transcript line can hold
+# ("Declined to answer Claude's questions:").
+ANSWER_RE = re.compile(r"send or clear your message|ctrl\+s to stash", re.IGNORECASE)
+ANSWER_ABOVE = 8
+# What an empty box shows: the prompt mark alone, or the placeholder while messages are queued.
+EMPTY_LINES = ("❯", "❯ Press up to edit queued messages")
 
 
 def find_box(text, rows=None):
@@ -421,7 +427,7 @@ def input_box(text, rows=None):
     if box is None:
         return False
     lines, top, bottom = box
-    if any(ANSWER_RE.search(line) for line in lines[max(0, top - ANSWER_ABOVE):top]):
+    if answer_hint(lines, top):
         return False
     below = [line for line in lines[bottom + 1:] if line.strip()]
     if len(below) > BOX_BELOW:
@@ -431,14 +437,37 @@ def input_box(text, rows=None):
     return lines[top + 1].startswith("❯")
 
 
+def answer_hint(lines, top):
+    """True if the "Send or clear your message to answer" hint is in the lines just above the top
+    rule at `top`, wrapped or not."""
+    above = " ".join(line.strip() for line in lines[max(0, top - ANSWER_ABOVE):top])
+    return bool(ANSWER_RE.search(re.sub(r"\s+", " ", above)))
+
+
+def verdict(text, rows=None):
+    """What Enter would meet on this screen, as one word for `session-relay send`, which reads it
+    from one capture: "dialog <footer line>", "answer" (a prompt drawn above the box), "nobox",
+    "draft" (the normal box, holding text) or "empty"."""
+    line = dialog_footer(text, rows)
+    if line is not None:
+        return "dialog " + line.strip()
+    box = find_box(text, rows)
+    if box is not None and answer_hint(box[0], box[1]):
+        return "answer"
+    if not input_box(text, rows):
+        return "nobox"
+    return "empty" if empty_box(text, rows) else "draft"
+
+
 def empty_box(text, rows=None):
     """True if the normal input box is on screen and holds nothing: one line, just "❯". `send`
     pastes only into an empty box, so it never sends a person's draft along with its prompt, and a
-    permission prompt cannot be drawn above a draft it is about to submit."""
+    permission prompt cannot be drawn above a draft it is about to submit. While messages are
+    queued the empty box shows a placeholder, "Press up to edit queued messages"."""
     if not input_box(text, rows):
         return False
     lines, top, bottom = find_box(text, rows)
-    return bottom == top + 2 and lines[top + 1].rstrip() == "❯"
+    return bottom == top + 2 and lines[top + 1].replace("\xa0", " ").rstrip() in EMPTY_LINES
 
 
 def footer(socket, pane_id):
@@ -521,6 +550,8 @@ def main(argv):
         return 0 if input_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
     elif cmd == "emptybox" and len(argv) in (2, 3):
         return 0 if empty_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
+    elif cmd == "verdict" and len(argv) in (2, 3):
+        print(verdict(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None))
     elif cmd == "dialog" and len(argv) in (2, 3):
         line = dialog_footer(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None)
         if line is None:

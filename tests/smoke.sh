@@ -124,7 +124,24 @@ box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a name
 ! box "$MORE\n! word\n$LINE\n  ! for shell mode" && ok "input box: scrolled bash mode is refused" || bad "input box: scrolled bash mode"
 ! box " Do you want to proceed?\n  Send or clear your message to answer · ctrl+s to stash\n$LINE\n❯ draft\n$LINE" \
   && ok "input box: a permission prompt drawn above a draft is refused (2.1.356)" || bad "input box: inline prompt"
+N34=$(printf '─%.0s' $(seq 1 34))
+! box "   4. No\n  Send or clear your message to\n  answer · ctrl+s to stash\n\n$N34\n❯ my draft\n$N34" \
+  && ok "input box: the hint wrapped over two lines in a 34-column pane is refused (2.1.357)" || bad "input box: wrapped hint"
+! box "  Send or clear your message\n  to answer · ctrl+s to\n  stash\n\n$N34\n❯ my draft\n$N34" \
+  && ok "input box: the hint wrapped over three lines is refused" || bad "input box: hint on three lines"
+box "● Declined to answer Claude's questions:\n  ⎿ · Which color?\n\n$LINE\n❯ \n$LINE\n  ⏸ manual mode on" \
+  && ok "input box: \"Declined to answer\" in the transcript is not the hint" || bad "input box: declined line"
+verdict() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" verdict; }
+[ "$(verdict "$LINE\n❯ \n$LINE\n  ⏸ manual mode on")" = empty ] && ok "verdict: empty" || bad "verdict: empty"
+[ "$(verdict "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on")" = draft ] && ok "verdict: draft" || bad "verdict: draft"
+[ "$(verdict "  Send or clear your message to answer · ctrl+s to stash\n$LINE\n❯ hi\n$LINE")" = answer ] && ok "verdict: answer" || bad "verdict: answer"
+[ "$(verdict "$LINE\n  1. Yes\n$LINE")" = nobox ] && ok "verdict: nobox" || bad "verdict: nobox"
+[ "$(verdict " Do you want to proceed?\n ❯ 1. Yes\n\n tab to amend · esc to cancel")" = "dialog tab to amend · esc to cancel" ] \
+  && ok "verdict: dialog, with its footer" || bad "verdict: dialog"
 ebox() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" emptybox; }
+ebox "$LINE\n❯\xc2\xa0Press up to edit queued messages\n$LINE\n  ⏸ manual mode on" \
+  && ok "empty box: the queued-messages placeholder is empty (2.1.357)" || bad "empty box: queued placeholder"
+! ebox "$LINE\n❯ Press up to edit queued messages please\n$LINE" && ok "empty box: ...but only that exact line" || bad "empty box: placeholder prefix"
 ebox "$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "empty box: an empty one" || bad "empty box: empty"
 ! ebox "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on" && ok "empty box: one with a draft is not empty" || bad "empty box: draft"
 ! ebox "$LINE\n❯ \n  second line\n$LINE" && ok "empty box: a blank first line over a second is not empty" || bad "empty box: two lines"
@@ -170,6 +187,8 @@ out=$(session-relay send "$A" $'INLINE-ON-PASTE\nsecond line' 2>&1); rc=$?
 [ "$rc" -eq 5 ] && grep -q 'Enter was NOT pressed' <<<"$out" \
   && ok "one that is drawn above the box during the paste gets no Enter" || { bad "inline during paste (rc $rc)"; echo "$out"; }
 tmux send-keys -t "smoke:1" Enter; sleep 1.5
+out=$(session-relay send "$A" 'path is C:\temp\' 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'nothing was sent' <<<"$out" && ok 'a prompt ending in "\\" is refused before the paste' || { bad "backslash prompt (rc $rc)"; echo "$out"; }
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)
