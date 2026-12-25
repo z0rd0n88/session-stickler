@@ -19,7 +19,7 @@ Preconditions: doctor passes. For `deeplink`, the user is at the machine running
 - **Check the link:** `verify.sh desktop`. `opened-link.txt` holds the link the opener was given.
 - **Stage the probe:** `verify.sh deeplink` prints the link; `verify.sh deeplink --open` opens it for real. Have the user run `--open`.
 - **Send it:** the user picks the WSL environment and presses Enter. That session runs `verify.sh record <evidence-dir>`.
-- **Read the answer:** `verify.sh deeplink-result <evidence-dir>` prints both variables and the mode they lead to. Exit 2 means nothing was recorded.
+- **Read the answer:** `verify.sh deeplink-result <evidence-dir>` prints both variables and the mode they lead to. Exit 2 means nothing was recorded yet; exit 1 means there is no such folder.
 
 ## Gotchas
 

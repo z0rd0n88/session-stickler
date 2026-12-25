@@ -14,10 +14,11 @@
 # Evidence: ${XDG_STATE_HOME:-~/.local/state}/session-stickler-verify/<time>-<feature>.<random>/
 set -uo pipefail
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # a git hook exports these; they would name another checkout
 SELF="$(readlink -f "$0")"
 ROOT="$(git -C "$(dirname "$SELF")" rev-parse --show-toplevel)" || exit 1
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/session-stickler-verify"
-FAILED=0 CHILD=""
+FAILED=0 CHILD="" SCRATCH="" STOPPING=""
 
 usage() { sed -n '2,/^set -uo/p' "$SELF" | sed '$d; s/^# \{0,1\}//'; }
 check() {
@@ -34,32 +35,54 @@ run() {
   wait "$CHILD"; RC=$?; CHILD=""
   echo "[exit $RC]" >> "$f"
 }
+die() { echo "$1" >&2; FAILED=1; exit 1; }
 start() {
+  local t
+  case "$STATE" in /*) ;; *) die "XDG_STATE_HOME must be an absolute path" ;; esac
+  for t in session-switcher session-relay session-airspace; do
+    [ -x "$ROOT/bin/$t" ] || die "not executable: $ROOT/bin/$t (an installed copy would run instead)"
+  done
   mkdir -p "$STATE" || exit 1
   EV=$(mktemp -d "$STATE/$(date +%Y%m%d-%H%M%S)-$1.XXXX") || exit 1
+  trap finish EXIT
+  trap 'interrupted 129' HUP; trap 'interrupted 130' INT; trap 'interrupted 143' TERM
   # stop here on failure: with no private TMUX_TMPDIR, tmux falls back to the user's own server
-  SCRATCH=$(mktemp -d /tmp/ssv.XXXXXX) || exit 1
-  mkdir "$SCRATCH/tmux" "$SCRATCH/run" "$SCRATCH/stub" || exit 1
-  cd "$ROOT" || exit 1
+  SCRATCH=$(mktemp -d /tmp/ssv.XXXXXX) || die "no temp dir"
+  mkdir "$SCRATCH/tmux" "$SCRATCH/run" "$SCRATCH/stub" || die "no temp dir"
+  cd "$ROOT" || die "cannot enter $ROOT"
   export TMUX_TMPDIR="$SCRATCH/tmux" XDG_RUNTIME_DIR="$SCRATCH/run" SWITCH_SESSION=verify
   export PATH="$ROOT/bin:$PATH"
   # the caller may itself be a Claude session; each drive sets the variables it needs
   unset TMUX SWITCH_MODE CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_FLAGS
-  trap finish EXIT
-  trap 'FAILED=129; exit' HUP; trap 'FAILED=130; exit' INT; trap 'FAILED=143; exit' TERM
   { git -C "$ROOT" log -1 --format='%H %s'; git -C "$ROOT" status --short; } > "$EV/build.txt"
 }
+# ours: pids of everything this run started, tmux server included, by the private TMUX_TMPDIR they inherited
+ours() (
+  unset TMUX_TMPDIR   # or this search would find itself
+  command grep -lzxF -- "TMUX_TMPDIR=$SCRATCH/tmux" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
+)
+# `timeout` signals twice, microseconds apart: a repeat must neither end bash nor cut the cleanup short
+interrupted() { [ -z "$STOPPING" ] || return 0; FAILED=$1; finish; }
 finish() {
-  trap '' HUP INT TERM   # `timeout` signals twice; a second TERM here would kill bash before the cleanup
-  tmux -S "$SCRATCH/tmux/tmux-$UID/default" kill-server 2>/dev/null   # by socket path: never the user's server
-  [ -z "$CHILD" ] || kill "$CHILD" 2>/dev/null
-  rm -rf "$SCRATCH"
+  local pids i
+  STOPPING=1; trap '' HUP INT TERM; trap - EXIT
+  if [ -n "$CHILD" ]; then kill -KILL "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null; fi
+  if [ -n "$SCRATCH" ]; then
+    # end every process of this run before removing the dir: a tmux client that outlived it would fall
+    # back to the user's own server
+    for ((i = 0; i < 100; i++)); do
+      pids=$(ours); [ -n "$pids" ] || break
+      # shellcheck disable=SC2086  # one pid per word
+      kill -KILL $pids 2>/dev/null; sleep 0.02
+    done
+    if [ -z "$pids" ]; then rm -rf "$SCRATCH"; else echo "still running, kept $SCRATCH:" $pids >&2; FAILED=1; fi
+  fi
   echo "evidence: $EV"
   exit "$FAILED"
 }
-fake() { export PATH="$ROOT/tests/fake-bin:$PATH"; }
-only() { # only <allowed option> [given option]: refuse a mistyped option instead of ignoring it
-  [ -z "${2:-}" ] || [ "$2" = "$1" ] || { echo "unknown option: $2 (expected $1)" >&2; exit 1; }
+fake() {
+  export PATH="$ROOT/tests/fake-bin:$PATH"
+  [ "$(command -v claude)" = "$ROOT/tests/fake-bin/claude" ] || die "the fake claude is not executable; a real one would run"
 }
 launch() { # launch <brief text>: tmux mode; sets WIN and DIR
   printf '%s\n' "$1" > "$EV/brief.md"
@@ -69,12 +92,19 @@ launch() { # launch <brief text>: tmux mode; sets WIN and DIR
   [ -n "$WIN" ] || { check "the child launched" false; exit; }   # the later checks would pass on an empty name
 }
 stub_opener() { # record the link instead of opening it; an empty WSL_DISTRO_NAME skips rundll32.exe
-  printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s/opened-link.txt"\n' "$EV" > "$SCRATCH/stub/xdg-open"
+  printf '#!/bin/sh\nfor a; do :; done\nprintf "%%s\\n" "$a" > "%s/opened-link.txt"\n' "$EV" > "$SCRATCH/stub/xdg-open"
   chmod +x "$SCRATCH/stub/xdg-open"
+  cp "$SCRATCH/stub/xdg-open" "$SCRATCH/stub/rundll32.exe"   # in case the change under test ignores WSL_DISTRO_NAME
   export PATH="$SCRATCH/stub:$PATH" WSL_DISTRO_NAME=
 }
 windows() { tmux list-windows -a 2>/dev/null | wc -l; }
 has() { command grep -qF -- "$1" "$2"; }
+staged() { [ "$RC" -eq 0 ] && has "claude://code/new" "$EV/switcher.txt"; }
+closed() { # the kill succeeded, the server still answers, and the window is gone
+  local names
+  [ "$RC" -eq 0 ] && names=$(tmux list-windows -a -F '#{window_name}') && ! command grep -qxF -- "$WIN" <<<"$names"
+}
+released() { local st; st=$(state_of "$1"); [ -n "$st" ] && [ "$st" != T ]; }
 state_of() { awk '/^State:/ {print $2}' "/proc/$1/status"; }
 
 do_doctor() {
@@ -92,7 +122,6 @@ do_doctor() {
 }
 
 do_tmux() {
-  only --real "${1:-}"
   start tmux
   local token="VERIFY-$$-$RANDOM"
   if [ "${1:-}" = --real ]; then
@@ -110,7 +139,7 @@ do_tmux() {
   check "session-relay last shows the same reply" has "$token" "$EV/relay-last.txt"
   run screen session-relay read "$WIN" 40
   run kill session-relay kill "$WIN"
-  check "kill closes the window" bash -c "! tmux list-windows -a -F '#{window_name}' 2>/dev/null | grep -qx '$WIN'"
+  check "kill closes the window" closed
 }
 
 do_inapp() {
@@ -142,7 +171,7 @@ import re, sys, urllib.parse as u
 p = u.urlsplit(open(sys.argv[1]).read().strip())
 assert (p.scheme, p.netloc, p.path) == ("claude", "code", "/new")
 q = u.parse_qs(p.query)["q"][0]
-assert sys.argv[2] in q and open(re.search(r"Read (\S+/brief\.md)", q)[1]).read() == "verify brief\n"' "$EV/opened-link.txt" "$ROOT"
+assert sys.argv[2] in q and open(re.search(r"Read (/.+?/brief\.md) and follow", q)[1]).read() == "verify brief\n"' "$EV/opened-link.txt" "$ROOT"
   check "no tmux window was started" [ "$(windows)" -eq 0 ]
   echo "  note the opener was a stub: this does not prove that Desktop opens"
 }
@@ -157,7 +186,7 @@ do_relay() {
   run last session-relay last "$WIN"
   check "last agrees" has "echo: second message" "$EV/last.txt"
   run kill session-relay kill "$WIN"
-  check "kill closes the window" bash -c "! tmux list-windows -a -F '#{window_name}' 2>/dev/null | grep -qx '$WIN'"
+  check "kill closes the window" closed
 }
 
 do_airspace() {
@@ -174,21 +203,22 @@ do_airspace() {
   check "status says HOLDING" has HOLDING "$EV/status-held.txt"
   run release session-airspace release "$WIN"
   sleep 1
-  check "released: the process is no longer stopped" [ "$(state_of "$pid")" != T ]
+  check "released: the process runs again" released "$pid"
   run send session-relay send "$WIN" --wait=20 "awake again"
   check "the child answers after release" has "echo: awake again" "$EV/send.txt"
 }
 
 do_deeplink() {
-  only --open "${1:-}"
   start deeplink
   [ "${1:-}" = --open ] || stub_opener
   export XDG_RUNTIME_DIR="$EV" SWITCH_MODE=desktop
   printf 'Run this one command with the Bash tool, show its output, then stop. Change nothing else.\n\n    bash %q record %q\n' "$SELF" "$EV" > "$EV/brief.md"
   run switcher session-switcher "$EV/brief.md" "$ROOT"
-  check "link staged" has "claude://code/new" "$EV/switcher.txt"
+  check "link staged" staged
   cat "$EV/switcher.txt"
+  [ "$FAILED" = 0 ] || exit
   echo
+  [ "${1:-}" = --open ] || echo "0. Nothing was opened. Open the claude:// link above."
   echo "1. In Desktop, pick the WSL environment and press Enter on the pre-filled prompt."
   echo "2. When it has answered:  bash $SELF deeplink-result $EV"
 }
@@ -202,18 +232,20 @@ do_record() {
 
 do_deeplink_result() {
   local f="${1:-}/deeplink-env.txt" mode
+  [ -d "$1" ] || { echo "no such evidence dir: $1" >&2; exit 1; }
   [ -s "$f" ] || { echo "NOT VERIFIED: nothing recorded in ${1:-<evidence-dir>} yet"; exit 2; }
   cat "$f"
   if ! has "CLAUDE_CODE_HOST_SESSION_ID=unset" "$f"; then mode=inapp
   elif has "CLAUDE_CODE_ENTRYPOINT=claude-desktop" "$f"; then mode=desktop
   else mode=tmux; fi
-  echo "a deep-link session that runs session-switcher is routed to: $mode"
+  echo "a deep-link session that runs session-switcher is routed to: $mode (worked out from these variables, not run)"
 }
 
-cmd="${1:-}"; shift || true
-case "$cmd" in
-  doctor|tmux|inapp|desktop|relay|airspace|deeplink|record) "do_$cmd" "$@" ;;
-  deeplink-result) do_deeplink_result "$@" ;;
-  -h|--help|"") usage ;;
-  *) echo "unknown command: $cmd" >&2; usage >&2; exit 1 ;;
+case "$#:${1:-}:${2:-}" in
+  1:doctor:|1:tmux:|1:inapp:|1:desktop:|1:relay:|1:airspace:|1:deeplink:) ;;
+  2:tmux:--real|2:deeplink:--open|2:record:?*|2:deeplink-result:?*) ;;
+  0::|1:-h:|1:--help:) usage; exit 0 ;;
+  *) echo "unknown command or option: $*" >&2; usage >&2; exit 1 ;;
 esac
+cmd=$1; shift
+"do_${cmd//-/_}" "$@"

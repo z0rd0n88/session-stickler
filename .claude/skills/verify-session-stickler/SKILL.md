@@ -39,7 +39,7 @@ Read-only. Exit 0 means drive it. Check that `checkout:` and `build:` name the c
 
 Rules, and what is not covered: [features/README.md](features/README.md).
 
-Exit 0 means every check passed. 1 means one failed or the run could not start. `deeplink-result` exits 2 while nothing has been recorded.
+Exit 0 means every check passed. 1 means one failed or the run could not start. `deeplink-result` exits 2 while nothing has been recorded. 129, 130 or 143 means the run was interrupted.
 
 On exit 1, read the failed command's file in the evidence dir before you report. If you are making the change, fix it and rerun the same drive.
 
@@ -54,4 +54,4 @@ Each drive prints `evidence: <dir>`, under `${XDG_STATE_HOME:-~/.local/state}/se
 
 ## Cleanup
 
-Automatic on exit, also after a failure or an interrupt (not after `kill -9`): the run's private tmux server and `/tmp/ssv.*` dir are removed, and the evidence stays. Never run `tmux kill-server` by hand: without the run's `TMUX_TMPDIR` it closes the user's own sessions. Runs do not share state, so several can run at once.
+Automatic on exit, also after a failure or an interrupt (not after `kill -9`): every process the run started, its private tmux server and its `/tmp/ssv.*` dir are removed, and the evidence stays. Never run `tmux kill-server` by hand: without the run's `TMUX_TMPDIR` it closes the user's own sessions. Runs do not share state, so several can run at once.
