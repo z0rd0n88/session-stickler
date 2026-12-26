@@ -159,14 +159,14 @@ It covers one computer and one Claude Code folder: accounts that share `~/.claud
 
 ```bash
 git clone https://github.com/z0rd0n88/session-stickler ~/session-stickler
-export PATH="$HOME/session-stickler/bin:$PATH"       # add to your shell rc
+export PATH="$HOME/session-stickler/bin:$PATH"       # for your own terminal: add to your shell rc
 
-# Optional: let Claude Code discover the skills
-mkdir -p ~/.claude/skills
-for s in session-switcher session-relay session-board session-airspace; do
-  ln -s ~/session-stickler/skills/$s ~/.claude/skills/$s
-done
+# Optional: add the skills and commands to Claude Code as a plugin
+claude plugin marketplace add ~/session-stickler
+claude plugin install session-stickler@session-stickler
 ```
+
+Claude Code reads the plugin from that folder, so `git pull` updates it at the next session start (the version in `claude plugin list` can lag behind). If you linked the skills into `~/.claude/skills` before, remove those links first, or each skill loads twice. Don't list it in a marketplace that claude.ai syncs: claude.ai refuses plugins with a top-level `bin/` folder.
 
 ## Usage
 
@@ -245,6 +245,7 @@ These trade-offs are deliberate and documented in the code and skills:
 
 ```text
 session-stickler/
+├── .claude-plugin/           # plugin and local marketplace manifests
 ├── bin/
 │   ├── session-switcher      # open a child session; tmux mode returns its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions

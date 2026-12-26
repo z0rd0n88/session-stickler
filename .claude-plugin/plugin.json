@@ -1,0 +1,6 @@
+{
+  "name": "session-stickler",
+  "description": "Manage background agent sessions: free memory under RAM pressure, relay to them without tmux, and hand work to a new session.",
+  "author": { "name": "z0rd0n88" },
+  "homepage": "https://github.com/z0rd0n88/session-stickler"
+}
