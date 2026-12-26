@@ -20,11 +20,11 @@ To act on a row, use the target in `[brackets]` with `session-relay`. A row with
 ## Reading it
 
 - `finished` means the last turn ended and the session is ready for its next prompt. It does not mean the work is done.
-- `?` under ACCOUNT means the account could not be read. Say so; don't guess it from the title or folder.
+- `?` under ACCOUNT means the account could not be read, which is common for sessions started in a terminal or by `session-switcher`. Say so; don't guess it from the title or folder.
 - An account shows as the last 4 characters of its id until it has a name in `~/.config/session-board/accounts`, one `<end of id> <name>` per line. Offer to add names; never commit that file.
 
 ## Limits
 
 - This computer only. Cloud sessions and other machines are not listed, and WSL and native Windows each see only their own sessions.
 - One Claude Code folder only. Accounts that share `~/.claude` all show; an account with its own `CLAUDE_CONFIG_DIR` does not.
-- Exit 1 with `error:` means `claude agents --json` failed and only tmux children are shown. Say the list is incomplete.
+- Exit 1 with `error:` means part of the list is missing; the line says which part. Tell the user.

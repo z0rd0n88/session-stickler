@@ -19,8 +19,9 @@ STATE     needs you   a question, a permission prompt or another dialog is open,
 AGE       time since the session started
 ACCOUNT   which Claude account the session runs on. `claude agents` doesn't say, so this is read from
           CLAUDE_CODE_ACCOUNT_UUID in the session's processes. "?" means it could not be read: the
-          session has no running process, or Claude Code didn't set the variable. The variable is
-          not documented, so a Claude Code update could remove it.
+          session has no running process, or it was started without the variable. Claude Desktop
+          sessions have it; one started in a terminal or by session-switcher may not. It is not
+          documented, so an update could remove it.
 
 Names for accounts: ~/.config/session-board/accounts (BOARD_ACCOUNTS), one per line, as
 "<end of the account id> <name>". An account without a name shows as "..." and the last 4 characters
@@ -41,9 +42,10 @@ ORDER = ["needs you", "failed", "held", "working", "finished", "stopped"]
 
 
 def clean(text):
-    """One printable line: titles are other sessions' text and must not reach the terminal raw."""
+    """One printable line: titles are other sessions' text and must not reach the terminal raw.
+    (Cs: half of an emoji, left when a title was cut in the middle of one. It can't be printed.)"""
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", str(text or ""))
-    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in text)
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") else c for c in text)
     return " ".join(text.split())
 
 
@@ -81,8 +83,8 @@ def load_names(path):
 
 
 def account_label(pid, kids, names):
-    """The processes a session starts come first: Claude Code sets their variables itself, while the
-    session's own can be left over from whatever launched it."""
+    """The processes a session starts come first: a Desktop session's Bash commands are where the
+    variable was seen, and the session's own copy can be left over from whatever launched it."""
     if not pid:
         return "?"
     own = [p for p in kids.get(pid, []) if not panes.is_claude(panes.argv(p))]
@@ -128,7 +130,10 @@ def claude_agents(everything):
 def tmux_children():
     """The rows of `session-relay list`, by claude pid."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "session_panes.py")
-    out = subprocess.run([sys.executable, script, "list"], capture_output=True, text=True, check=True)
+    out = subprocess.run([sys.executable, script, "list"], capture_output=True, text=True, check=False)
+    if out.returncode != 0:
+        why = clean((out.stderr.splitlines() or [""])[-1])[:200] or f"exit {out.returncode}"
+        raise RuntimeError(f"the tmux scan failed ({why})")
     keys = ("target name pane_pid claude_pid wrapped state rss_mb age_s activity dir socket "
             "pane_id runner job last").split()
     rows = [dict(zip(keys, line.split("\t"))) for line in out.stdout.splitlines()]
@@ -198,6 +203,7 @@ def show(rows):
 
 def main(argv):
     args = argv[1:]
+    sys.stdout.reconfigure(errors="replace")   # a terminal without UTF-8 still gets its table
     if args in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
@@ -206,20 +212,23 @@ def main(argv):
         return 1
     names = load_names(os.environ.get("BOARD_ACCOUNTS")
                        or os.path.expanduser("~/.config/session-board/accounts"))
-    problem, agents = None, []
+    problems, agents, children = [], [], {}
     try:
         agents = claude_agents("--all" in args)
     except RuntimeError as e:
-        problem = e
-    rows = build(agents, tmux_children(), names, time.time())
+        problems.append(f"{e}; every session outside tmux is missing")
+    try:
+        children = tmux_children()
+    except RuntimeError as e:
+        problems.append(f"{e}; holds, relay targets and some tmux children are missing")
+    rows = build(agents, children, names, time.time())
     if "--json" in args:
         print(json.dumps(rows, indent=2))
-    elif rows or not problem:
+    elif rows or not problems:
         show(rows)
-    if problem:
-        print(f"error: {problem}; the list is missing every session outside tmux", file=sys.stderr)
-        return 1
-    return 0
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

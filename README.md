@@ -47,7 +47,7 @@ sent to handoff:1 (sw-Xa91Qd): Now run the tests and summarise failures
 
 | Tool | Purpose | Interface |
 |---|---|---|
-| [`bin/session-switcher`](bin/session-switcher) | Start a new Claude Code session in tmux with a brief, wait for its first turn, and print the reply. From Claude Desktop it opens the child in Desktop instead (no reply back) | `session-switcher <brief.md> [workdir]`<br>env: `CLAUDE_FLAGS`, `SWITCH_TIMEOUT` (180s), `SWITCH_SESSION` (`handoff`), `SWITCH_MODE` (`desktop`/`tmux`), `SWITCH_RAM_WARN` (85), `SWITCH_ALLOW_TEMP` |
+| [`bin/session-switcher`](bin/session-switcher) | Start a new Claude Code session with a brief. Three kinds, picked by mode: **tmux** (terminal; starts the child in tmux and prints its first reply), **desktop** (a Claude Desktop chat; opens a new Desktop session with the prompt pre-filled, no reply back), **inapp** (the app's Code tab; stages the request and exits 3 so the agent calls `mcp__ccd_session__start_session`) | `session-switcher <brief.md> [workdir]`<br>env: `SWITCH_MODE` (`tmux`/`desktop`/`inapp`; unset = detect: `CLAUDE_CODE_HOST_SESSION_ID` → inapp, `CLAUDE_CODE_ENTRYPOINT=claude-desktop` → desktop, else tmux), `CLAUDE_FLAGS`, `SWITCH_TIMEOUT` (180s), `SWITCH_SESSION` (`handoff`), `SWITCH_RAM_WARN` (85), `SWITCH_ALLOW_TEMP`, `SWITCH_BG_SETTLE` (10s)<br>exit: 0 launched or opened, 1 error (also when tmux or claude is missing; the message names the other modes), 2 tmux timeout, 3 in-app handoff |
 | [`bin/session-relay`](bin/session-relay) | See and steer child sessions without a TTY or `tmux attach` | `list` · `send <target> [--wait[=SECS]] [--force] "<prompt>"` · `last <target>` · `read <target> [lines=25]` · `kill <target>` |
 | [`bin/session-board`](bin/session-board) | Show every Claude Code session on this computer, whichever account it runs on, the ones waiting on you first. Show-only | `session-board [--all] [--json]`<br>env: `BOARD_ACCOUNTS` (`~/.config/session-board/accounts`) |
 | [`bin/session-airspace`](bin/session-airspace) | Hold the largest children under memory pressure and release them when memory frees up | `status` · `hold [--force] <target>` · `release <target>` · `guard [--threshold 85] [--interval 5] [--once]` |
@@ -58,7 +58,7 @@ A `<target>` is the TARGET column of `session-relay list`: `session:index` on th
 
 ### The handoff protocol
 
-`session-switcher` copies the mechanism of Orca's `worktree create --agent claude --prompt`. The brief travels as **one shell argument**. The child's identity travels in **environment variables**. The reply comes back through Claude's **`Stop` hook**.
+In tmux mode, `session-switcher` copies the mechanism of Orca's `worktree create --agent claude --prompt`. The brief travels as **one shell argument**. The child's identity travels in **environment variables**. The reply comes back through Claude's **`Stop` hook**.
 
 ```mermaid
 sequenceDiagram
@@ -74,7 +74,7 @@ sequenceDiagram
     S->>F: write settings.json with Stop hook "cat > done.json"
     S->>T: create session if absent, with CLAUDE* vars unset
     S->>T: new-window -e SWITCH_ID / SWITCH_DIR / SWITCH_PARENT
-    T->>C: sh -c "claude $CLAUDE_FLAGS --settings settings.json 'brief'; :"
+    T->>C: sh -c "env -u ... claude $CLAUDE_FLAGS --settings settings.json 'brief'; :"
     loop every 1s until done.json or SWITCH_TIMEOUT
         S->>T: capture-pane, look for trust dialog
         opt workdir is the parent's own $PWD
@@ -90,11 +90,11 @@ Step by step:
 1. **Private rendezvous directory.** `mktemp -d` under `$XDG_RUNTIME_DIR` (falling back to `/tmp`) creates a mode `0700` directory. Its basename becomes `SWITCH_ID`.
 2. **Return channel.** A generated `settings.json` registers a `Stop` hook that pipes the event JSON into `done.json`. The child is started with `--settings`, so the user's own config is left untouched.
 3. **Brief as a single argv.** The file is POSIX single-quoted (`'` becomes `'\''`). Quotes, `$VARS`, backticks, `;` and newlines therefore reach `claude` literally, as one argument.
-4. **Clean child environment.** When the script creates the tmux session, it unsets every `CLAUDE*` variable first, so the child does not think it is nested. It receives `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` (the parent's `CLAUDE_CODE_SESSION_ID`, or `$PPID` as a fallback).
-5. **A shell stays between tmux and `claude`.** The window runs `claude ...; :`. The trailing `:` stops the shell from `exec`-ing `claude`, so `claude` is the shell's child, not the pane's own process. That matters for holds: tmux sends `SIGCONT` to any pane process that stops (`server_child_stopped` in tmux's `server.c`), which silently undid every `SIGSTOP` before this change. The window is named `sw-<id>`, so it keeps one stable name while other windows open and close.
+4. **Clean child environment.** When the script creates the tmux session, it unsets every `CLAUDE*` variable first. Each launch also unsets `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_HOST_SESSION_ID` and `CLAUDE_CODE_ENTRYPOINT`, in case something else started the tmux server. So the child does not think it is nested. It receives `SWITCH_ID`, `SWITCH_DIR` and `SWITCH_PARENT` (the parent's `CLAUDE_CODE_SESSION_ID`, or `$PPID` as a fallback).
+5. **A shell stays between tmux and `claude`.** The window runs `env -u ... claude ...; :`. The trailing `:` stops the shell from `exec`-ing `claude`, so `claude` is the shell's child, not the pane's own process. That matters for holds: tmux sends `SIGCONT` to any pane process that stops (`server_child_stopped` in tmux's `server.c`), which silently undid every `SIGSTOP` before this change. The window is named `sw-<id>`, so it keeps one stable name while other windows open and close.
 6. **Bounded wait.** The script polls once per second for up to `SWITCH_TIMEOUT` seconds (default 180: a child that reads a long brief and starts subagents can take over two minutes to reply), then parses `done.json` with `python3`. Run from Claude Code's Bash tool, give that call a longer timeout than `SWITCH_TIMEOUT` (for example `240000` ms); the tool's own default is 120 s and would cut the wait short. On timeout it exits `2`, and the child keeps running. The child stays alive in its tmux window afterwards; continue the conversation with `session-relay send sw-<id> --wait "..."`. Before launching, it warns when RAM use is already at `SWITCH_RAM_WARN` percent or more. If the first turn leaves work running in the background (a shell, a monitor or a subagent), it keeps waiting, within `SWITCH_TIMEOUT`, for the turn Claude starts when that work finishes, and prints that reply (still working at the timeout: exit `2`, with the reply so far). It also refuses a brief that points into a Claude session's scratchpad or task-output dirs (`<tmp>/claude-<uid>/<project>/<session-uuid>/...`), naming each path: those dirs belong to the launching session and can be gone by the time the child reads them. Copy the files somewhere durable and point the brief there, or set `SWITCH_ALLOW_TEMP=1` to launch anyway.
 
-**Exit codes:** `0` means the reply was printed. `1` means a precondition failed (missing `claude`/`tmux`, or a bad brief). `2` means the wait timed out; the child is still running.
+**Exit codes in tmux mode:** `0` means the reply was printed. `1` means a precondition failed (missing `claude`/`tmux`, or a bad brief). `2` means the wait timed out; the child is still running.
 
 ### Operating the fleet
 
@@ -131,20 +131,20 @@ home     working        1m  phone-cards         Phone cards phase 4  [handoff:1]
 1 needs you, 1 working, 1 finished
 ```
 
-*Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` fails, the tmux children still show, with an error and exit `1`. `finished` means the last turn ended, not that the work is done.
+*Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` or the tmux scan fails, the rest still shows, with an error and exit `1`. `finished` means the last turn ended, not that the work is done.
 
-`claude agents` doesn't say which account a session runs on. The board reads `CLAUDE_CODE_ACCOUNT_UUID` from `/proc/<pid>/environ`: first from the processes the session started, then from the session itself, whose own copy can be left over from whatever launched it. That variable is set by Claude Code but not documented, so an update could remove it. When it can't be read, the account is `?`. To name accounts, put one `<end of the account id> <name>` per line in `~/.config/session-board/accounts`; an unnamed one shows as the last 4 characters of its id.
+`claude agents` doesn't say which account a session runs on. The board reads `CLAUDE_CODE_ACCOUNT_UUID` from `/proc/<pid>/environ`: first from the processes the session started, then from the session itself, whose own copy can be left over from whatever launched it. Claude Desktop sessions have it; a session started in a terminal or by `session-switcher` (which clears `CLAUDE*` variables) may not, and then its account is `?`. The variable is not documented, so an update could remove it. To name accounts, put one `<end of the account id> <name>` per line in `~/.config/session-board/accounts`; an unnamed one shows as the last 4 characters of its id.
 
 It covers one computer and one Claude Code folder: accounts that share `~/.claude` all show, cloud sessions don't, and WSL and native Windows each see only their own.
 
 ## Engineering highlights
 
-- **Input is checked before anything starts.** `session-switcher` refuses a brief that is missing or empty, or whose first byte is `-`. Such a brief would reach `claude` as a flag rather than a prompt. It also confirms that `claude` and `tmux` are on `PATH` before creating any state.
+- **Input is checked before anything starts.** `session-switcher` refuses a brief that is missing or empty, or whose first byte is `-`. Such a brief would reach `claude` as a flag rather than a prompt. In tmux mode it also confirms that `claude` and `tmux` are on `PATH` before creating any state.
 - **Quoting is tested, not assumed.** A brief that contains `It's`, `"…"`, `$HOME`, `` `cmd` ``, `; rm -rf x` and several lines arrives as exactly one argument (`argc = 1`), with its content unchanged.
 - **Trust dialog: auto-answered only for the parent's own folder.** Claude asks for confirmation before working in an unseen folder. The script answers that dialog by screen-scraping the pane, the same trick Orca's daemon uses, **only when `workdir` equals the parent's `$PWD`**. A folder the parent is already working in is implicitly trusted. Any other folder times out with exit `2`, and a human answers by hand. A source comment marks the scrape for removal if `claude` gains a `--trust` flag.
 - **Hooks instead of polling the screen for results.** The reply is the structured `Stop` event (`session_id`, `transcript_path`, `last_assistant_message`). It is not scraped terminal text.
 - **No daemon, no extra services.** Three Bash scripts in `set -euo pipefail` plus a small shared helper (`lib/`). They need `python3` only for JSON and `/proc` parsing, and keep all state in tmux plus one temp directory per handoff (and one file listing the guard's own holds).
-- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 111 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
+- **Holds are tested on real sessions, not assumed.** A live `claude` child was held for 90 seconds in the middle of a streaming reply, and for 40 seconds during a foreground Bash-tool command (the command's own `sleep` was held too). Both turns completed normally after release, with no error or retry; the API connection survived the pause. `tests/smoke.sh` covers the rest of the behaviour with a fake `claude`: 121 checks, no account needed. Every command was also run against live `claude` children (switcher, run-job and blast-off-style), including holds mid-turn and the dialog refusal on `/model`, `/config` and `/permissions`.
 - **Desktop-aware.** `session-relay` exists because a parent hosted by Claude Desktop has no TTY. The design notes record the evidence: `tty` reports `not a tty`, and `CLAUDE_CODE_DESKTOP_APP_VERSION` is set.
 - **Skills-first.** Each tool has a `SKILL.md` that tells Claude when and how to call it, so "hand this off" becomes something the agent does by itself.
 
@@ -213,7 +213,7 @@ session-airspace guard --threshold 90 --once         # a single check at 90%, th
 ## Testing
 
 ```bash
-tests/smoke.sh      # 111 checks; prints "111 passed, 0 failed"
+tests/smoke.sh      # 121 checks; prints "121 passed, 0 failed"
 ```
 
 It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. `tests/board-smoke.sh` tests `session-board` the same way, with made-up sessions and account ids. The smoke test covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
@@ -222,7 +222,7 @@ It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claud
 
 | Skill | Triggers on | Teaches Claude to |
 |---|---|---|
-| [`session-switcher`](skills/session-switcher/SKILL.md) | "hand this off", "start a new session with this", "switch sessions" | write a self-contained brief, launch, and pass the child's reply on to the user |
+| [`session-switcher`](skills/session-switcher/SKILL.md) | "hand this off", "start a new session with this", "switch sessions" | write a self-contained brief, launch, and in tmux mode pass the child's reply on to the user |
 | [`session-relay`](skills/session-relay/SKILL.md) | checking on or following up with a handed-off session, including from Claude Desktop | list children, send a follow-up and wait for the reply, read, close |
 | [`session-board`](skills/session-board/SKILL.md) | "what's running", "which sessions need me", "which account is that on" | show the table, lead with what waits on the user |
 | [`session-airspace`](skills/session-airspace/SKILL.md) | high RAM with parallel sessions, or "pause / resume that session" | inspect states, hold, release, or run the guard |
@@ -243,7 +243,7 @@ These trade-offs are deliberate and documented in the code and skills:
 ```text
 session-stickler/
 ├── bin/
-│   ├── session-switcher      # spawn a child session, return its first reply
+│   ├── session-switcher      # open a child session; tmux mode returns its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions
 │   ├── session-board         # every session on this computer, waiting ones first
 │   └── session-airspace      # RAM monitor + SIGSTOP/SIGCONT holding patterns
@@ -253,7 +253,7 @@ session-stickler/
 │   └── session-common.sh     # target resolution and hold/release, shared by relay and airspace
 ├── tests/
 │   ├── board-smoke.sh        # session-board checks (tmux + python3, no account)
-│   ├── smoke.sh              # 111 checks across all three tools (tmux + python3, no account)
+│   ├── smoke.sh              # 121 checks across all three tools (tmux + python3, no account)
 │   └── fake-bin/claude       # stand-in claude that answers "echo: <prompt>" and fires the Stop hook
 ├── skills/
 │   ├── session-switcher/SKILL.md
