@@ -219,6 +219,8 @@ tests/smoke.sh      # 166 checks; prints "166 passed, 0 failed"
 
 It runs in a private tmux socket dir with a fake `claude` (`tests/fake-bin/claude`) and a fake `systemd-run` (`tests/fake-bin/systemd-run`, which execs its command as `--scope` does), so it needs only `tmux` and `python3` and leaves your real sessions alone. It also starts a blast-off-style private server (`tmux -f /dev/null -L blast-off-smoke`) and checks listing, `failed`, `read`, `last`, and the `send`/`kill`/`hold`/`guard` rules for blast-off children. `tests/board-smoke.sh` tests `session-board` the same way, with made-up sessions and account ids. The smoke test covers the handoff, every relay command (including multi-line prompts and key names sent as text), holds across a process tree, the guard's hold/release rules, and refusing a target that is not a managed child.
 
+`tests/live.sh` checks the screen reading against the real Claude Code, with a stand-in for the model API (no account needed).
+
 ## Skills
 
 | Skill | Triggers on | Teaches Claude to |
