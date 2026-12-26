@@ -1,11 +1,19 @@
 ---
 name: session-switcher
-description: Open a new Claude Code session from the current one, hand it a brief file, and get its first reply back. Use for "hand this off", "start a new session with this", "switch sessions".
+description: Opens a new Claude Code session, hands it a brief file, and returns its first reply in tmux mode. Use when the user asks to "hand this off", "start a new session with this", or "switch sessions".
 ---
 
 # Session Switcher
 
-Hands work to a fresh Claude Code session. It has two modes. **tmux mode** (the default in a terminal) starts the child in tmux and returns its first reply. **Desktop mode** (the default inside Claude Desktop) opens the child in Claude Desktop and returns nothing. Needs a shell and `python3`; tmux mode also needs `claude` and `tmux`.
+Hands work to a fresh Claude Code session. It picks one of three modes, first match wins: `SWITCH_MODE` if set; **inapp** when `CLAUDE_CODE_HOST_SESSION_ID` is set (you run in the app's Code tab); **desktop** when `CLAUDE_CODE_ENTRYPOINT=claude-desktop` (a Claude Desktop chat); otherwise **tmux**.
+
+| Mode | Starts the child by | Reply back | Exit |
+|---|---|---|---|
+| tmux | a tmux window running `claude` | yes, the child's first reply | 0 reply, 2 timeout |
+| desktop | opening a `claude://code/new` link | no | 0 |
+| inapp | nothing: the agent calls `mcp__ccd_session__start_session` (see **In-app mode**) | no, read it with `mcp__ccd_session_mgmt__list_events` | 3 handoff |
+
+Needs a shell and `python3`; tmux mode also needs `claude` and `tmux`, and without either it exits 1 and names the other two modes.
 
 ## Steps
 
@@ -16,10 +24,28 @@ Hands work to a fresh Claude Code session. It has two modes. **tmux mode** (the 
 session-switcher handoff.md [workdir]
 ```
 
-   Set `CLAUDE_FLAGS="--dangerously-skip-permissions"` when the child must use tools unattended. `SWITCH_TIMEOUT` (seconds, default 180) bounds the wait. Give this Bash call a longer timeout than that (for example `timeout: 240000`); the Bash tool's default 120 s ends the call before `session-switcher` does. `SWITCH_MODE=tmux` or `SWITCH_MODE=desktop` overrides the default mode.
-3. If the output starts with `asked Claude Desktop to open`, follow **Desktop mode** below and stop here.
+   Set `CLAUDE_FLAGS="--dangerously-skip-permissions"` when the child must use tools unattended. `SWITCH_TIMEOUT` (seconds, default 180) bounds the wait. Give this Bash call a longer timeout than that (for example `timeout: 240000`); the Bash tool's default 120 s ends the call before `session-switcher` does. `CLAUDE_FLAGS` and `SWITCH_TIMEOUT` apply to tmux mode only. `SWITCH_MODE=tmux|desktop|inapp` overrides the detected mode.
+3. If a line of the output starts with `asked Claude Desktop to open`, follow **Desktop mode** below and stop here. If it exits 3 with a line that starts with `in-app handoff`, follow **In-app mode** below and stop here.
 4. Otherwise read the output: `launched window=sw-<id>`, `child session: <id>`, `transcript: <path>`, and the child's last message. Relay the message to the user.
 5. The child stays open as window `sw-<id>`. Continue it with `session-relay send sw-<id> --wait "<prompt>"` (the `session-relay` skill), and close it with `session-relay kill sw-<id>`. In a terminal, `tmux attach -t handoff` also works; from Claude Desktop it does not.
+
+## In-app mode
+
+Bash cannot start an app session, so `session-switcher` stages the request and exits 3.
+
+1. Read `<dir>/inapp.json` (the path is on the `request:` line). It has `workdir`, `brief` and `prompt`.
+2. Load `mcp__ccd_session__start_session` and `mcp__ccd_session_mgmt__list_events` with ToolSearch if they are not loaded. If `start_session` does not exist, rerun with `SWITCH_MODE=tmux`.
+3. Start the session. Write a `title` that names the task (under 60 characters) and a `background` of at least 80 characters. Then pick by who wants it:
+   - **The user asked for the session to start now:** call `start_session` once with `initiation: "user_asked"`, the `title`, the file's `prompt` and the `background`.
+   - **The user named the task, but did not ask for it to start now:** call it with `initiation: "offer"` and the `title` only, as the only tool call in that message. It waits for the user. If they pick New session, follow the result: call `start_session` again with the `proposal_id` it gives, the file's `prompt` and the `background`. If they pick Do it here, carry out the brief yourself.
+   - **It is your own idea:** call it with `initiation: "own_initiative"`, the `title`, `prompt` and `background`. The user gets a card, and nothing runs until they start it.
+
+   Whichever you pick, the folder must match the prompt, which says `Work in <workdir>`:
+   - `workdir` is the folder this session works in: pass `use_worktree: false`. If the work should end in its own branch or PR, or the call refuses `false`, pass `use_worktree: true` and remove the prompt's `Work in ...` sentence.
+   - `workdir` is any other folder: pass it as `cwd` with `use_worktree: false`. `cwd` works only with `user_asked`, so if the user has not asked for the session, ask them in chat first.
+4. Keep the session id that `start_session` returns, and tell the user the title. The reply does not come back through bash. When the session's turn has ended (`SendMessage` to that id with `notify_when_idle: true` tells you), read it with `mcp__ccd_session_mgmt__list_events` and that id; `get_session` returns metadata only. Continue the session with `SendMessage` to that id.
+5. The staged brief is in a temporary dir that a restart clears. If the session starts after one, run `session-switcher` again.
+6. `session-relay` and `session-airspace` do not see in-app sessions.
 
 ## Desktop mode
 
@@ -33,8 +59,8 @@ session-switcher handoff.md [workdir]
 
 ## What the child sees (tmux mode)
 
-- argv: `claude --settings <dir>/settings.json '<brief>'`, started by a shell that stays as its parent (`claude ...; :`), so `session-airspace` can hold it.
-- env: `SWITCH_ID`, `SWITCH_DIR`, `SWITCH_PARENT` (your session id). No `CLAUDECODE` vars leak, so the child does not think it is nested.
+- argv: `claude --settings <dir>/settings.json '<brief>'`, started by a shell that stays as its parent (`env -u ... claude ...; :`), so `session-airspace` can hold it.
+- env: `SWITCH_ID`, `SWITCH_DIR`, `SWITCH_PARENT` (your session id). `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_HOST_SESSION_ID` and `CLAUDE_CODE_ENTRYPOINT` are removed, so the child does not think it is nested.
 - Its `Stop` event (`session_id`, `transcript_path`, `last_assistant_message`) is written to `$SWITCH_DIR/done.json`.
 
 ## Limits (tmux mode)
