@@ -20,6 +20,7 @@ To act on a row, use the target in `[brackets]` with `session-relay`. A row with
 ## Reading it
 
 - `finished` means the last turn ended and the session is ready for its next prompt. It does not mean the work is done.
+- `old` means no running process and started over a week ago, so most likely forgotten. Mention only how many there are, unless the user asks.
 - `?` under ACCOUNT means the account could not be read, which is common for sessions started in a terminal or by `session-switcher`. Say so; don't guess it from the title or folder.
 - An account shows as the last 4 characters of its id until it has a name in `~/.config/session-board/accounts`, one `<end of id> <name>` per line. Offer to add names; never commit that file.
 

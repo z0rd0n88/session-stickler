@@ -132,7 +132,7 @@ home     working        1m  phone-cards         Phone cards phase 4
 1 needs you, 1 working, 2 finished
 ```
 
-*Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` or the tmux scan fails, the rest still shows, with an error and exit `1`. `finished` means the last turn ended, not that the work is done.
+*Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` or the tmux scan fails, the rest still shows, with an error and exit `1`. `finished` means the last turn ended, not that the work is done. `old` means no running process and started over a week ago: Claude Code keeps listing such background sessions as waiting for you, so the board puts them last.
 
 `claude agents` doesn't say which account a session runs on. The board reads `CLAUDE_CODE_ACCOUNT_UUID` from `/proc/<pid>/environ`: first from the processes the session started, then from the session itself, whose own copy can be left over from whatever launched it. Claude Desktop sessions have it; a session started in a terminal or by `session-switcher` (which clears `CLAUDE*` variables) may not, and then its account is `?`. The variable is not documented, so an update could remove it. To name accounts, put one `<end of the account id> <name>` per line in `~/.config/session-board/accounts`; an unnamed one shows as the last 4 characters of its id.
 

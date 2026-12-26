@@ -62,6 +62,9 @@ print(json.dumps([
     row("broke", 7, id="ab13", state="failed"),
     row("evil \x1b[31mred\x1b]0;x\x07\nsecond \u202eline", 7, id="ab14", state="stopped"),
     row("strange", 7, state="brand-new"),
+    row("forgotten", 60 * 24 * 40, id="ab16", state="blocked"),
+    row("ancient", 60 * 24 * 200),
+    row("long but alive", 60 * 24 * 30, pid=p("P1"), status="waiting"),
     row("cut emoji \ud83d", 7, id="ab15", state="stopped"),
 ]))
 EOF
@@ -75,6 +78,10 @@ has "days in the age" 'finished +2d2h .*one idle$'
 has "no variable is ?, not a guess" '^\? +finished .*no variable$'
 has "a leftover id in the session's own environment loses to its processes' id" '^\.\.\.bbbb +working .*left over$'
 has "a blocked background session with no process needs you" '^\? +needs you .*no process$'
+has "a blocked session with no process, started over a week ago, is old" '^\? +old +40d0h .*forgotten$'
+has "so is one Claude Code reports no state for" '^\? +old .*ancient$'
+has "a session that runs is never old" '^home +needs you +30d0h .*long but alive$'
+grep -vE "^$|needs you, " <<<"$out" | tail -2 | grep -vq " old " && bad "old sessions come last" || ok "old sessions come last"
 has "a failed session" '^\? +failed .*broke$'
 has "an unknown state is shown as unknown" '^\? +unknown .*strange$'
 has "control characters in a title are dropped" 'stopped .*evil red \]0;x second line$'
@@ -82,11 +89,11 @@ has "a title cut in the middle of an emoji doesn't crash the board" 'stopped .*c
 hasnt "no escape character reaches the terminal" $'\x1b|\u202e'
 hasnt "the full account id is never printed" '55555555(aaaa|bbbb)'
 sed -n '2,3p' <<<"$out" | grep -vq 'needs you' && bad "waiting sessions come first" || ok "waiting sessions come first"
-has "a count of each state" '^2 needs you, 1 failed, 2 working, 3 finished, 2 stopped, 1 unknown$'
+has "a count of each state" '^3 needs you, 1 failed, 2 working, 3 finished, 2 stopped, 1 unknown, 2 old$'
 grep -qx 'agents --json' "$WORK/agents.args" && ok "asks for running sessions only" || bad "asks for running sessions only"
 session-board --all >/dev/null; grep -qx 'agents --json --all' "$WORK/agents.args" && ok "--all asks for completed ones too" || bad "--all"
 out=$(session-board --json | python3 -c 'import json,sys; r=json.load(sys.stdin); print(len(r), r[0]["state"])' 2>&1)
-has "--json is valid, in the same order" '^11 needs you$'
+has "--json is valid, in the same order" '^14 needs you$'
 out=$(session-board --bogus 2>&1); [ $? -eq 1 ] && ok "an unknown option is refused" || bad "an unknown option is refused"
 
 echo "tmux children"
