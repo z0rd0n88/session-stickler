@@ -125,10 +125,11 @@ flowchart LR
 $ session-board
 ACCOUNT  STATE         AGE  FOLDER              TITLE
 work     needs you     12m  shop                Fix order rounding  (permission prompt)
-home     working        1m  phone-cards         Phone cards phase 4  [handoff:1]
+home     working        1m  phone-cards         Phone cards phase 4
 ...3c4d  finished    1h30m  notes               Tidy the reading list
+?        finished    3h00m  shop                sw-Xa91Qd  [handoff:1]
 
-1 needs you, 1 working, 1 finished
+1 needs you, 1 working, 2 finished
 ```
 
 *Made-up sessions.* Rows come from `claude agents --json`, joined by process id with the tmux children `session-relay list` finds, which adds what only tmux shows (a hold, background work after a turn) and the relay target in `[brackets]`. If `claude agents` or the tmux scan fails, the rest still shows, with an error and exit `1`. `finished` means the last turn ended, not that the work is done.
