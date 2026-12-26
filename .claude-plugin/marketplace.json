@@ -1,0 +1,12 @@
+{
+  "name": "session-stickler",
+  "description": "session-stickler on its own, for Claude Code only. claude.ai rejects plugins with a top-level bin/ folder, so keep this plugin out of marketplaces that claude.ai syncs.",
+  "owner": { "name": "z0rd0n88" },
+  "plugins": [
+    {
+      "name": "session-stickler",
+      "source": "./",
+      "description": "Manage background agent sessions: free memory under RAM pressure, relay to them without tmux, and hand work to a new session."
+    }
+  ]
+}
