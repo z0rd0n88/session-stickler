@@ -16,6 +16,8 @@ STATE     needs you   a question, a permission prompt or another dialog is open,
           working     a turn runs, or work it started in the background does
           finished    the last turn ended; it is ready for your next prompt
           stopped     it was stopped
+          old         no running process, and started over a week ago: most likely forgotten,
+                      whatever it was waiting for
 AGE       time since the session started
 ACCOUNT   which Claude account the session runs on. `claude agents` doesn't say, so this is read from
           CLAUDE_CODE_ACCOUNT_UUID in the session's processes. "?" means it could not be read: the
@@ -38,7 +40,8 @@ import unicodedata
 import session_panes as panes
 
 ACCOUNT_VAR = "CLAUDE_CODE_ACCOUNT_UUID"
-ORDER = ["needs you", "failed", "held", "working", "finished", "stopped"]
+ORDER = ["needs you", "failed", "held", "working", "finished", "stopped", "unknown", "old"]
+OLD_AFTER = 7 * 86400   # seconds
 
 
 def clean(text):
@@ -154,11 +157,14 @@ def build(agents, children, names, now):
         if child and (child["state"] == "held" or state == "finished"):
             state = PANE_STATE.get(child["state"], "working")
         started = a.get("startedAt")
+        age_s = int(now - started / 1000) if isinstance(started, (int, float)) else None
+        if not pid and (age_s or 0) > OLD_AFTER:
+            state = "old"
         rows.append({
             "account": account_label(pid, kids, names),
             "state": state,
             "waiting_for": clean(a.get("waitingFor")) if state == "needs you" else "",
-            "age_s": int(now - started / 1000) if isinstance(started, (int, float)) else None,
+            "age_s": age_s,
             "folder": clean(a.get("cwd")),
             "title": clean(a.get("name")) or clean(a.get("id") or a.get("sessionId")) or "-",
             "target": child["target"] if child else "",
@@ -178,7 +184,7 @@ def build(agents, children, names, now):
             "target": child["target"],
         })
     rank = {s: i for i, s in enumerate(ORDER)}
-    rows.sort(key=lambda r: (rank.get(r["state"], len(ORDER)), r["age_s"] or 0))
+    rows.sort(key=lambda r: (rank[r["state"]], r["age_s"] or 0))
     return rows
 
 
@@ -197,7 +203,7 @@ def show(rows):
             title += f"  [{r['target']}]"
         when = "-" if r["age_s"] is None else age(r["age_s"])
         print(f"{fit(r['account'], acc)}  {r['state']:<9}  {when:>6}  {fit(folder, 18)}  {title}")
-    counts = [f"{n} {s}" for s in ORDER + ["unknown"] if (n := sum(r["state"] == s for r in rows))]
+    counts = [f"{n} {s}" for s in ORDER if (n := sum(r["state"] == s for r in rows))]
     print("\n" + ", ".join(counts))
 
 
