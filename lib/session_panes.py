@@ -19,6 +19,9 @@ Usage:
                                         a turn runs, and a token for later calls. socket: a name, or
                                         a path
   session_panes.py footer               "<busy> <work> <rows>" for a screen's text on stdin (tests)
+  session_panes.py inputbox [rows]      exit 0 if the screen on stdin shows the normal input box, else 1
+  session_panes.py dialog [rows]        print the dialog footer line of the screen on stdin, or exit 1
+                                        (rows: stdin is scrollback plus a screen of that many rows)
   session_panes.py last <dir>           the child's last reply (done.json), or its failure
                                         (failed.json) when that is newer
 
@@ -343,6 +346,130 @@ def parse_footer(screen):
     return bool(BUSY_RE.search(status)), max(counted, rows), rows
 
 
+BOTTOM_RE = re.compile(r"^─+$")           # column 0, rule only: rules inside the transcript are indented
+TOP_RE = re.compile(r"^(─| \S.*─$)")      # " name… ─": a long session name in a narrow pane
+SCROLLED_RE = re.compile(r"^─+ ↑ \d+ more\b")
+BOX_BELOW = 20                   # most non-blank lines under the box: status, subagent rows, "/" menu
+FOOTER_RE = re.compile(r"(^|·)\s*esc to (cancel|close|go back)\s*(·|$)", re.IGNORECASE)
+
+
+def box_rules(lines):
+    """(top, bottom) line numbers of the input box's two rules, or None. The bottom rule is the last
+    line of rule characters only; the top is the nearest rule above it. Draft lines inside the box
+    start with "❯ ", "! " or two spaces, so they are never taken for the top rule."""
+    bottoms = [i for i, line in enumerate(lines) if BOTTOM_RE.match(line)]
+    if not bottoms:
+        return None
+    bottom = bottoms[-1]
+    top = next((i for i in range(bottom - 1, -1, -1) if TOP_RE.match(lines[i])), None)
+    return None if top is None else (top, bottom)
+
+
+DRAFT_RE = re.compile(r"^(  |$)")   # a draft's second and later lines are indented two spaces
+# A permission prompt that arrives while the box holds a draft (2.1.356) is drawn above the box,
+# which stays, with this hint just above the top rule: "Send or clear your message to answer".
+# The hint wraps in a narrow pane ("...your message to" / "answer · ctrl+s to stash" at 34 columns,
+# sometimes with a blank line before the rule), so the lines above the box are joined before
+# matching, and the hint's own words are matched, not "to answer", which a transcript line can hold
+# ("Declined to answer Claude's questions:").
+ANSWER_RE = re.compile(r"send or clear your message|ctrl\+s to stash", re.IGNORECASE)
+ANSWER_ABOVE = 8
+# What an empty box shows: the prompt mark alone, or the placeholder while messages are queued.
+EMPTY_LINES = ("❯", "❯ Press up to edit queued messages")
+
+
+def find_box(text, rows=None):
+    """(lines, top, bottom) for the input box, or None. `text` is a capture-pane; with `rows`, its
+    last `rows` lines are the screen and any lines before them the pane's scrollback. A draft taller
+    than the box's limit can push the top rule and the "❯" line off the screen (seen on 2.1.356 in
+    a 12-row pane): then the screen above the bottom rule is all draft lines, and the scrollback just
+    above it must end in the top rule, the "❯" line and more draft lines, unbroken."""
+    lines = text.splitlines()
+    start = max(0, len(lines) - rows) if rows else 0
+    rules = box_rules(lines[start:])
+    if rules:
+        return lines, start + rules[0], start + rules[1]
+    bottoms = [i for i in range(start, len(lines)) if BOTTOM_RE.match(lines[i])]
+    if not start or not bottoms:
+        return None
+    i = bottoms[-1] - 1
+    while i > 0 and DRAFT_RE.match(lines[i]):
+        i -= 1
+    if 0 < i < start and lines[i].startswith("❯") and TOP_RE.match(lines[i - 1]):
+        return lines, i - 1, bottoms[-1]
+    return None
+
+
+def dialog_footer(text, rows=None):
+    """The footer line of a choice dialog (a permission prompt, the trust dialog, /model, /config):
+    one "·"-separated hint is "esc to cancel", "esc to close" or "esc to go back" ("Esc" before
+    2.1.355). Dialogs replace the input box, so with the box on screen only the lines under it are
+    looked at: the same words in the transcript or in a draft are not a dialog."""
+    box = find_box(text, rows)
+    if box:
+        lines, _, bottom = box
+        region = lines[bottom + 1:]
+    else:
+        screen = text.splitlines()[-rows:] if rows else text.splitlines()
+        region = screen[-30:]
+    return next((line.strip() for line in region if FOOTER_RE.search(line)), None)
+
+
+def input_box(text, rows=None):
+    """True if the screen shows Claude Code's normal input box: two rules with "❯" starting the first
+    line between them, and little under the lower one. Every dialog and panel replaces the box, so a
+    screen without it is one where Enter may do something else. A long draft scrolls inside the box:
+    the top rule then reads "─── ↑ 3 more ───" and "❯" is out of view. A session name shortens the top
+    rule in a narrow pane. "!" in place of "❯" is bash mode, where Enter runs a shell command.
+    A "... to answer" hint just above the box is a permission prompt drawn above a draft: Enter
+    there sends the draft and leaves the prompt open. `text` and `rows` are as for find_box."""
+    box = find_box(text, rows)
+    if box is None:
+        return False
+    lines, top, bottom = box
+    if answer_hint(lines, top):
+        return False
+    below = [line for line in lines[bottom + 1:] if line.strip()]
+    if len(below) > BOX_BELOW:
+        return False
+    if SCROLLED_RE.match(lines[top]):
+        return not lines[top + 1].startswith("!") and not any("! for shell mode" in line for line in below)
+    return lines[top + 1].startswith("❯")
+
+
+def answer_hint(lines, top):
+    """True if the "Send or clear your message to answer" hint is in the lines just above the top
+    rule at `top`, wrapped or not."""
+    above = " ".join(line.strip() for line in lines[max(0, top - ANSWER_ABOVE):top])
+    return bool(ANSWER_RE.search(re.sub(r"\s+", " ", above)))
+
+
+def verdict(text, rows=None):
+    """What Enter would meet on this screen, as one word for `session-relay send`, which reads it
+    from one capture: "dialog <footer line>", "answer" (a prompt drawn above the box), "nobox",
+    "draft" (the normal box, holding text) or "empty"."""
+    line = dialog_footer(text, rows)
+    if line is not None:
+        return "dialog " + line.strip()
+    box = find_box(text, rows)
+    if box is not None and answer_hint(box[0], box[1]):
+        return "answer"
+    if not input_box(text, rows):
+        return "nobox"
+    return "empty" if empty_box(text, rows) else "draft"
+
+
+def empty_box(text, rows=None):
+    """True if the normal input box is on screen and holds nothing: one line, just "❯". `send`
+    pastes only into an empty box, so it never sends a person's draft along with its prompt, and a
+    permission prompt cannot be drawn above a draft it is about to submit. While messages are
+    queued the empty box shows a placeholder, "Press up to edit queued messages"."""
+    if not input_box(text, rows):
+        return False
+    lines, top, bottom = find_box(text, rows)
+    return bottom == top + 2 and lines[top + 1].replace("\xa0", " ").rstrip() in EMPTY_LINES
+
+
 def footer(socket, pane_id):
     return parse_footer(screen_tail(socket, pane_id))
 
@@ -419,6 +546,17 @@ def main(argv):
     elif cmd == "footer" and len(argv) == 2:
         busy, work, rows = parse_footer(sys.stdin.read())
         print(int(busy), work, rows)
+    elif cmd == "inputbox" and len(argv) in (2, 3):
+        return 0 if input_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
+    elif cmd == "emptybox" and len(argv) in (2, 3):
+        return 0 if empty_box(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None) else 1
+    elif cmd == "verdict" and len(argv) in (2, 3):
+        print(verdict(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None))
+    elif cmd == "dialog" and len(argv) in (2, 3):
+        line = dialog_footer(sys.stdin.read(), int(argv[2]) if len(argv) == 3 else None)
+        if line is None:
+            return 1
+        print(line)
     elif cmd == "ram":
         cmd_ram()
     elif cmd == "last" and len(argv) == 3:

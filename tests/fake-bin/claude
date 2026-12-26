@@ -8,9 +8,9 @@ env: FAKE_MB=0 (memory to hold, to give children different sizes)  FAKE_DELAY=0.
 A prompt containing ASK-PERMISSION shows a permission prompt first; the next line typed answers it
 (empty or "1" = approved), recorded as <dir>/approved or <dir>/denied. A prompt containing SLOW
 takes 3 s. A prompt starting with "/" is a slash command: it writes to the transcript but runs no turn
-(no Stop event, no footer), as /model or /config do; "/picker" also opens a picker whose footer
-reads "s to use this session only · Enter to save · Esc to cancel", and the next line typed picks
-(recorded as <dir>/picked).
+(no Stop event, no footer), as /model or /config do; "/picker [footer]" also opens a picker with that
+footer (default: /model's, as 2.1.355 words it), and the next line typed picks (recorded as
+<dir>/picked). A dialog replaces the input box, as Claude Code's do.
 
 The screen is drawn as Claude Code draws it: output above, then the input box between two rules,
 then a status line: "⏵⏵ auto mode on", plus the background work it counts (below; never a foreground
@@ -70,6 +70,12 @@ agents_ended = False
 turn_lock = threading.Lock()    # one turn at a time
 draw_lock = threading.RLock()   # one redraw at a time
 busy = False
+dialog = None                   # lines of the dialog on screen, in place of the input box
+draft = ""                      # text left in the input box (LEAVE-DRAFT, INLINE-PERM)
+# 2.1.356 draws a permission prompt that arrives over a draft above the box, which stays.
+INLINE = [" Bash command", "   touch inline-ran", " Do you want to proceed?", "   1. Yes", "   2. No", "",
+          "  Send or clear your message to answer · ctrl+s to stash"]
+inline = False
 
 
 def plural(n, word):
@@ -78,6 +84,9 @@ def plural(n, word):
 
 def draw():
     with draw_lock:
+        if dialog:
+            print("\x1b[2J\x1b[H" + "\n".join(history[-15:] + ["", RULE] + dialog), flush=True)
+            return
         n = {k: sum(1 for w in work if w["kind"] == k and w["listed"]) for k in ("shell", "monitor", "agent")}
         if n["agent"]:
             counts = [plural(sum(n.values()), "background task")]
@@ -88,13 +97,28 @@ def draw():
         status = "  ⏵⏵ auto mode on" + "".join(f" · {c}" for c in counts) + (" · esc to interrupt" if busy else "")
         rows = ["  ● main"] + [f"  ◯ general-purpose  {w['task']} · waiting on 1 shell, 1 monitor"
                                for w in work if w["kind"] == "agent"] if n["agent"] else []
-        print("\x1b[2J\x1b[H" + "\n".join(history[-15:] + ["", RULE, "❯ ", RULE, status] + rows), flush=True)
+        above = INLINE if inline else []
+        print("\x1b[2J\x1b[H" + "\n".join(history[-15:] + [""] + above + [RULE, "❯ " + draft, RULE, status] + rows),
+              flush=True)
 
 
 def say(line):
     with draw_lock:
         history.append(line)
         draw()
+
+
+def ask(lines):
+    """Show a dialog, return the line typed into it, and redraw."""
+    global dialog
+    with draw_lock:
+        dialog = lines
+        draw()
+    choice = sys.stdin.readline()
+    with draw_lock:
+        dialog = None
+        draw()
+    return choice
 
 
 def tool_shell(secs):
@@ -151,15 +175,14 @@ def answer(text, error=None):
         f.write(json.dumps({"type": "user", "text": text}) + "\n")
     if text.startswith("/"):
         if text.startswith("/picker"):
-            print(" Select model\n ❯ 1. Default\n   2. Other\n\n s to use this session only · Enter to save · Esc to cancel", flush=True)
-            choice = sys.stdin.readline()   # read before creating the file: a test checks it exists
+            footer = text[len("/picker"):].strip() or "↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+            choice = ask([" Select model", " ❯ 1. Default", "   2. Other", "", " " + footer])   # read before creating the file: a test checks it exists
             open(os.path.join(os.path.dirname(settings), "picked"), "w").write(choice)
-        say(f"  ⎿  ran {text}")
+        say(f"  ⎿  ran {text.split()[0]}")
         return
     if "ASK-PERMISSION" in text:
         # A permission prompt, as Claude Code draws it. Enter picks the highlighted "1. Yes".
-        print(" Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend", flush=True)
-        choice = sys.stdin.readline()
+        choice = ask([" Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel"])
         # A dialog ignores pasted text (as Claude Code's does) and acts on the keys: Enter alone, or "1", approves.
         keys = re.sub(r"\x1b\[200~.*?\x1b\[201~", "", choice, flags=re.S).strip()
         verdict = "approved" if keys in ("", "1") else "denied"
@@ -169,7 +192,7 @@ def answer(text, error=None):
 
 
 def turn(text, error=None):
-    global busy
+    global busy, draft, inline
     with turn_lock:
         busy = True
         history.append("❯ " + text)
@@ -190,6 +213,8 @@ def turn(text, error=None):
             history.append(reply)
             event = {"session_id": "fake", "transcript_path": transcript, "last_assistant_message": reply}
             cmd = hook
+        if "LEAVE-DRAFT" in text or "INLINE-PERM" in text:   # a person typed into the box meanwhile
+            draft, inline = "leftover", "INLINE-PERM" in text
         draw()
         subprocess.run(cmd, shell=True, input=json.dumps(event), text=True, check=False)
 
@@ -207,10 +232,19 @@ while True:
         break
     if START in line:
         in_paste, line = True, line.replace(START, "")
+    if "POPUP-ON-PASTE" in line:   # a dialog that opens while a prompt is being pasted
+        with draw_lock:
+            dialog = [" Do you want to proceed?", " ❯ 1. Yes", "", " tab to amend · esc to cancel"]
+            draw()
+    if "INLINE-ON-PASTE" in line:   # a permission prompt that arrives as a prompt is pasted
+        with draw_lock:
+            draft, inline = "INLINE-ON-PASTE", True
+            draw()
     if END in line:
         in_paste, line = False, line.replace(END, "")
     pending += line
     if not in_paste and pending.strip():
+        dialog, draft, inline = None, "", False
         answer(pending.strip("\n"))
         pending = ""
 helper.kill()
