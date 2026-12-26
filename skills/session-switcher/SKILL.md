@@ -41,9 +41,15 @@ Bash cannot start an app session, so `session-switcher` stages the request and e
    - **It is your own idea:** call it with `initiation: "own_initiative"`, the `title`, `prompt` and `background`. The user gets a card, and nothing runs until they start it.
 
    Whichever you pick, the folder must match the prompt, which says `Work in <workdir>`:
-   - `workdir` is the folder this session works in: pass `use_worktree: false`. If the work should end in its own branch or PR, or the call refuses `false`, pass `use_worktree: true` and remove the prompt's `Work in ...` sentence.
+   - `workdir` is the folder this session works in: pass `use_worktree: false`. If the work should end in its own branch or PR, or the call refuses `false` ("its worktree can't be shared"), pass `use_worktree: true` and remove the prompt's `Work in ...` sentence.
    - `workdir` is any other folder: pass it as `cwd` with `use_worktree: false`. `cwd` works only with `user_asked`, so if the user has not asked for the session, ask them in chat first.
-4. Keep the session id that `start_session` returns, and tell the user the title. The reply does not come back through bash. When the session's turn has ended (`SendMessage` to that id with `notify_when_idle: true` tells you), read it with `mcp__ccd_session_mgmt__list_events` and that id; `get_session` returns metadata only. Continue the session with `SendMessage` to that id.
+
+   If the app refuses the start for another reason, tell the user its reason and what unblocks it, then end your turn:
+   - **The folder "has not been opened and trusted in this app yet":** the user opens the exact path in the message once from New session and accepts the trust prompt. A folder opened through a symlink (`~/Projects` → `~/projects`) does not count, and the app refuses the symlink as `cwd`. Then make the same call again.
+   - **"The user is working over Remote Control", and another session started this one:** the user starts it from a session they opened themselves. Give them a prompt to paste there: run `session-switcher` on the staged `brief` path with `<workdir>`, then follow this section.
+
+   Offer `SWITCH_MODE=tmux` as the way to go ahead without the app, and use it once the user agrees.
+4. Keep the session id that `start_session` returns, and tell the user the title. The reply does not come back through bash. End your turn: the app continues you with a note when the session's turn ends. Then read the reply with `mcp__ccd_session_mgmt__list_events` and that id; `get_session` returns metadata only. Continue the session with `SendMessage` to that id.
 5. The staged brief is in a temporary dir that a restart clears. If the session starts after one, run `session-switcher` again.
 6. `session-relay` and `session-airspace` do not see in-app sessions.
 
