@@ -16,8 +16,8 @@ STATE     needs you   a question, a permission prompt or another dialog is open,
           working     a turn runs, or work it started in the background does
           finished    the last turn ended; it is ready for your next prompt
           stopped     it was stopped
-          old         no running process, and started over a week ago: most likely forgotten,
-                      whatever it was waiting for
+          old         no running process, started over a week ago, and never finished or stopped:
+                      most likely forgotten
 AGE       time since the session started
 ACCOUNT   which Claude account the session runs on. `claude agents` doesn't say, so this is read from
           CLAUDE_CODE_ACCOUNT_UUID in the session's processes. "?" means it could not be read: the
@@ -158,7 +158,7 @@ def build(agents, children, names, now):
             state = PANE_STATE.get(child["state"], "working")
         started = a.get("startedAt")
         age_s = int(now - started / 1000) if isinstance(started, (int, float)) else None
-        if not pid and (age_s or 0) > OLD_AFTER:
+        if not pid and state not in ("finished", "stopped") and (age_s or 0) > OLD_AFTER:
             state = "old"
         rows.append({
             "account": account_label(pid, kids, names),
