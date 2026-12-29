@@ -246,6 +246,7 @@ These trade-offs are deliberate and documented in the code and skills:
 ```text
 session-stickler/
 ├── .claude-plugin/           # plugin and local marketplace manifests
+├── .claude/skills/           # project-local verification skills (verify-live-child, verify-session-stickler)
 ├── bin/
 │   ├── session-switcher      # open a child session; tmux mode returns its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions
@@ -273,7 +274,9 @@ session-stickler/
 ├── docs/ideas/
 │   ├── phone-decision-cards.md       # intent: answer a session's questions from the phone
 │   ├── phone-decision-cards-spec.md  # the cards spec, built in 9 phases
-│   ├── phone-decision-cards-*        # the spec's two reviews, its trace and its probe
+│   ├── phone-decision-cards-spec-review*.md  # the spec's two reviews
+│   ├── phone-decision-cards-trace.md # the job trace behind the spec
+│   ├── phone-decision-cards-probe/   # the probe that checked the spec's facts
 │   ├── session-board.md              # design handoff: board, child inbox, native --bg spike
 │   └── session-management-nebula.md  # ranked idea exploration behind airspace and relay
 ├── docs/plans/
