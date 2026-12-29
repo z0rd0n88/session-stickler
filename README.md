@@ -250,23 +250,34 @@ session-stickler/
 │   ├── session-switcher      # open a child session; tmux mode returns its first reply
 │   ├── session-relay         # list / send / read / kill tmux-hosted sessions
 │   ├── session-board         # every session on this computer, waiting ones first
+│   ├── session-cards         # phone decision cards: a blocked question becomes a Telegram card (in progress)
 │   └── session-airspace      # RAM monitor + SIGSTOP/SIGCONT holding patterns
 ├── lib/
 │   ├── session_board.py      # the board's rows, accounts and table
 │   ├── session_panes.py      # finds Claude children in tmux, process trees, RAM, done.json
-│   └── session-common.sh     # target resolution and hold/release, shared by relay and airspace
+│   ├── session-common.sh     # target resolution and hold/release, shared by relay and airspace
+│   ├── session_cards.py      # the cards hook: turns a question into a card and waits for the answer
+│   ├── cards_broker.py       # the only Telegram client: sends cards, reads taps
+│   └── cards_store.py        # state shared by hook and broker: paths, config, answer signing
 ├── tests/
 │   ├── board-smoke.sh        # session-board checks (tmux + python3, no account)
 │   ├── smoke.sh              # 166 checks across all three tools (tmux + python3, no account)
-│   └── fake-bin/claude       # stand-in claude that answers "echo: <prompt>" and fires the Stop hook
+│   ├── cards-smoke.sh        # session-cards checks against a fake Telegram (no network, no bot)
+│   ├── live.sh               # drives the real Claude Code to check how the tools read its screen
+│   └── fake-bin/             # stand-ins: claude, fake-telegram, systemd-run
 ├── skills/
 │   ├── session-switcher/SKILL.md
 │   ├── session-relay/SKILL.md
 │   ├── session-board/SKILL.md
 │   └── session-airspace/SKILL.md
 ├── docs/ideas/
+│   ├── phone-decision-cards.md       # intent: answer a session's questions from the phone
+│   ├── phone-decision-cards-spec.md  # the cards spec, built in 9 phases
+│   ├── phone-decision-cards-*        # the spec's two reviews, its trace and its probe
 │   ├── session-board.md              # design handoff: board, child inbox, native --bg spike
 │   └── session-management-nebula.md  # ranked idea exploration behind airspace and relay
+├── docs/plans/
+│   └── session-switcher-modes.md     # plan for the switcher's tmux, desktop and in-app modes
 └── examples/
     └── brief.md              # smoke-test brief: expects the reply "PONG"
 ```
@@ -274,6 +285,8 @@ session-stickler/
 ## Roadmap and status
 
 The roadmap and the status of each track live in one page: [session-stickler roadmap and status](https://claude.ai/artifact/6uVtZqwTCSqnoHc63WrJF4). The design docs behind it are in [`docs/ideas/`](docs/ideas/).
+
+Phone decision cards (`session-cards`) is the first part of **Switchboard**: one tool to start, watch and answer agent sessions from anywhere, on Claude Code and other agent CLIs. [Issue 66](https://github.com/z0rd0n88/session-stickler/issues/66) tracks the features that come after the cards.
 
 ## Credits and license
 
