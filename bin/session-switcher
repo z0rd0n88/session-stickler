@@ -8,7 +8,17 @@
 #           starts subagents can take over 2 minutes. Run from Claude's Bash tool, give that call a
 #           longer timeout than this, e.g. 240000 ms: the tool's default 120 s cuts the wait short)
 #         SWITCH_RAM_WARN=85 (warn before launching when RAM use is at or above this percent)
-#         SWITCH_MODE=desktop|tmux (default: desktop when the parent runs in Claude Desktop; desktop opens the child there, no reply back)
+#         SWITCH_MODE=tmux|desktop|inapp   Mode, first match wins:
+#           1. SWITCH_MODE if set
+#           2. inapp when CLAUDE_CODE_HOST_SESSION_ID is set (the caller runs in the app's Code tab)
+#           3. desktop when CLAUDE_CODE_ENTRYPOINT=claude-desktop (a Claude Desktop chat)
+#           4. tmux otherwise
+#           tmux: child in a tmux window, reply comes back (exit 0; 2 on timeout)
+#           desktop: opens a claude://code/new link with the prompt pre-filled; no reply, exit 0
+#           inapp: cannot start the session from bash (only the app's tools can). Writes
+#             <dir>/brief.md and <dir>/inapp.json, prints the request, exits 3. The agent then calls
+#             mcp__ccd_session__start_session with that prompt; read the reply with
+#             mcp__ccd_session_mgmt__list_events
 #         SWITCH_ALLOW_TEMP=1 (launch even when the brief points into a session's scratchpad or task dirs)
 #         SWITCH_BG_SETTLE=10 (a first turn that ends with background work running, a shell, a
 #           monitor or a subagent, is followed to the turn Claude starts when it finishes; once some
@@ -16,7 +26,7 @@
 #           working at SWITCH_TIMEOUT: exit 2 with the reply so far)
 # Follow up:  session-relay send <window> --wait "..."    Watch:  session-relay read <window>
 set -euo pipefail
-case "${1:-}" in -h|--help|"") sed -n 2,17p "$0"; exit 0;; esac
+case "${1:-}" in -h|--help|"") sed -n "2,$(( $(grep -n '^set -euo' "$0" | cut -d: -f1) - 1 ))p" "$0"; exit 0;; esac
 BRIEF="$1"
 WORKDIR="$(cd "${2:-$PWD}" && pwd)"
 TIMEOUT="${SWITCH_TIMEOUT:-180}"
@@ -24,12 +34,16 @@ TIMEOUT="${SWITCH_TIMEOUT:-180}"
 BG_SETTLE="${SWITCH_BG_SETTLE:-10}"
 [[ "$BG_SETTLE" =~ ^[0-9]+$ ]] || { echo "SWITCH_BG_SETTLE must be a whole number of seconds, got: $BG_SETTLE" >&2; exit 1; }
 SESSION="${SWITCH_SESSION:-handoff}"
-MODE="${SWITCH_MODE:-tmux}"
-[ -z "${SWITCH_MODE:-}" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = claude-desktop ] && MODE=desktop
-case "$MODE" in desktop|tmux) ;; *) echo "SWITCH_MODE must be desktop or tmux, got: $MODE" >&2; exit 1;; esac
+MODE="${SWITCH_MODE:-}"
+if [ -z "$MODE" ]; then
+  if [ -n "${CLAUDE_CODE_HOST_SESSION_ID:-}" ]; then MODE=inapp
+  elif [ "${CLAUDE_CODE_ENTRYPOINT:-}" = claude-desktop ]; then MODE=desktop
+  else MODE=tmux; fi
+fi
+case "$MODE" in desktop|tmux|inapp) ;; *) echo "SWITCH_MODE must be tmux, desktop or inapp, got: $MODE" >&2; exit 1;; esac
 if [ "$MODE" = tmux ]; then
-  command -v claude >/dev/null || { echo "claude not on PATH" >&2; exit 1; }
-  command -v tmux   >/dev/null || { echo "tmux not on PATH" >&2; exit 1; }
+  command -v claude >/dev/null || { echo "claude not on PATH: tmux mode needs it. In the app's Code tab use SWITCH_MODE=inapp; in a Claude Desktop chat use SWITCH_MODE=desktop" >&2; exit 1; }
+  command -v tmux   >/dev/null || { echo "tmux not on PATH: tmux mode needs it. In the app's Code tab use SWITCH_MODE=inapp; in a Claude Desktop chat use SWITCH_MODE=desktop" >&2; exit 1; }
 fi
 command -v python3 >/dev/null || { echo "python3 not on PATH" >&2; exit 1; }
 test -s "$BRIEF" || { echo "brief missing or empty: $BRIEF" >&2; exit 1; }
@@ -71,17 +85,39 @@ PARENT="${CLAUDE_CODE_SESSION_ID:-$PPID}"
 # ponytail: replace with a documented handoff if Desktop grows one that sets folder and sends.
 if [ "$MODE" = desktop ]; then
   cp "$BRIEF" "$DIR/brief.md"
-  enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+  enc() { python3 -I -c'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
   URL="claude://code/new?q=$(enc "Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it.")"
   echo "asked Claude Desktop to open  workdir=$WORKDIR  brief=$DIR/brief.md"
   echo "in Desktop: pick an environment that can reach $WORKDIR, then press Enter to send the pre-filled prompt"
   echo "if no window appears, open this link: $URL"
-  # opener failures are not fatal: the link above is the fallback (explorer.exe exits 1 even on success)
-  if [ -n "${WSL_DISTRO_NAME:-}" ]; then explorer.exe "$URL" || true
+  # opener failures are not fatal: the link above is the fallback. Not explorer.exe on WSL: on
+  # 2026-12-24 it opened a File Explorer window for a link that rundll32.exe opened in Desktop.
+  if [ -n "${WSL_DISTRO_NAME:-}" ]; then rundll32.exe url.dll,FileProtocolHandler "$URL" || true
   elif [ "$(uname)" = Darwin ]; then open "$URL" || true
   else xdg-open "$URL" || true; fi
   echo "no reply comes back in desktop mode; continue in Desktop (SWITCH_MODE=tmux gets the reply back)"
   exit 0
+fi
+
+# In-app: only the app's own tools (mcp__ccd_session__start_session) can start a session in the app,
+# and bash cannot call them. So stage the request in $DIR and exit 3; the agent makes the call.
+if [ "$MODE" = inapp ]; then
+  cp "$BRIEF" "$DIR/brief.md"
+  PROMPT="Work in $WORKDIR. Read $DIR/brief.md and follow it. It is your whole brief; you share no context with the session that wrote it."
+  python3 -I - "$DIR/inapp.json" "$WORKDIR" "$DIR/brief.md" "$PROMPT" <<'PY'
+import json, sys
+path, workdir, brief, prompt = sys.argv[1:]
+json.dump({"workdir": workdir, "brief": brief, "prompt": prompt},
+          open(path, "w"), indent=2)
+PY
+  echo "in-app handoff: this shell cannot start an app session. The agent must call mcp__ccd_session__start_session"
+  echo "  title:  a short name for the task (under 60 characters)"
+  echo "  prompt: the \"prompt\" field in $DIR/inapp.json"
+  echo "  cwd:    $WORKDIR  (pass it when this session's project is another folder)"
+  echo "  initiation: user_asked if the user asked for it to start now; offer if they only named the task; own_initiative if it is your idea"
+  echo "  request: $DIR/inapp.json   brief: $DIR/brief.md"
+  echo "no reply comes back through bash; read it with mcp__ccd_session_mgmt__list_events"
+  exit 3
 fi
 
 # 3. return channel: Claude pipes the Stop event JSON into the hook; it lands as done.json
@@ -91,15 +127,17 @@ printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat > %s/done.j
 Q="'$(sed "s/'/'\\\\''/g" "$BRIEF")'"
 
 # 5. a tmux server whose environment does not say "you are inside Claude Code"
-SCRUB=$(env | grep -o '^CLAUDE[A-Z_]*=' | sed 's/=$//; s/^/-u /')
+SCRUB=$(env | grep -o '^CLAUDE[A-Z_]*=' | sed 's/=$//; s/^/-u /' || true)   # none set: a plain terminal
 tmux has-session -t "$SESSION" 2>/dev/null || env $SCRUB tmux new-session -d -s "$SESSION"
 
 # 6. launch: identity in env, brief in argv. The trailing `; :` keeps the pane's shell alive as
 #    claude's parent. Without it the shell execs claude, claude becomes the pane process, and tmux
 #    sends SIGCONT to a stopped pane process at once, so session-airspace could never hold it.
+#    `env -u`: a tmux server something else started from inside Claude passes these on; the child would
+#    look nested, and its own session-switcher would pick inapp or desktop.
 WIN=$(tmux new-window -dP -t "$SESSION" -n "$NAME" -c "$WORKDIR" \
   -e SWITCH_ID="$ID" -e SWITCH_DIR="$DIR" -e SWITCH_PARENT="$PARENT" \
-  "claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
+  "env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT claude ${CLAUDE_FLAGS:-} --settings $DIR/settings.json $Q; :")
 echo "launched  window=$NAME ($WIN)  workdir=$WORKDIR  dir=$DIR"
 echo "watch:    session-relay read $NAME   (in a terminal: tmux attach -t $SESSION)"
 
@@ -115,7 +153,7 @@ LIB="$(cd "$(dirname "$(readlink -f "$0")")/../lib" && pwd)"
 # The pane's own server: inside tmux (a run-job child calling this), that is $TMUX's, not "default".
 PANE_INFO=$(tmux display -p -t "$WIN" "#{socket_path} #{pane_id} #{pane_pid}" 2>/dev/null || echo "default - 0")
 read -r PANE_SOCK PANE_ID PANE_PID <<<"$PANE_INFO"
-bg_status() { python3 "$LIB/session_panes.py" bg "$PANE_PID" "$PANE_SOCK" "$PANE_ID" 2>/dev/null || echo "0 0 /0/0"; }
+bg_status() { python3 -I "$LIB/session_panes.py" bg "$PANE_PID" "$PANE_SOCK" "$PANE_ID" 2>/dev/null || echo "0 0 /0/0"; }
 stamp() { stat -c "%y %s" "$DIR/done.json" 2>/dev/null || true; }
 SEEN_STOP="" STOPPED=0 BG_SEEN=0 QUIET=0 NOTED=0 REPLIED=0
 for ((i=0; i<TIMEOUT; i++)); do
@@ -147,7 +185,7 @@ done
 }
 
 # 8. surface the result: session id, transcript, and the child's last message
-python3 - "$DIR/done.json" <<'PY'
+python3 -I - "$DIR/done.json" <<'PY'
 import json, sys
 ev = json.load(open(sys.argv[1]))
 print("child session:", ev.get("session_id"))

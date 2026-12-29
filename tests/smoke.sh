@@ -14,6 +14,8 @@ export SWITCH_SESSION=smoke XDG_RUNTIME_DIR="$WORK/run"; mkdir -p "$XDG_RUNTIME_
 unset TMUX
 export FAKE_TAG="smoke-$$"   # names this run's fake background shells, so a parallel suite's are not touched
 unset CLAUDE_CODE_ENTRYPOINT   # a Desktop parent would put the switcher in desktop mode
+unset CLAUDE_CODE_HOST_SESSION_ID   # an app Code-tab parent would put the switcher in inapp mode
+unset SWITCH_MODE   # an inherited desktop mode would open real windows before the stubs exist
 pass=0; fail=0
 ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
@@ -68,7 +70,7 @@ sleep 1; ! session-relay last "$A" | grep -q 'never sent' && ok "the prompt that
 check "unknown target is refused" bash -c "! session-relay last nosuch"
 session-relay send "$A" 'ASK-PERMISSION run a command' >/dev/null 2>&1
 ADIR=$(python3 "$ROOT/lib/session_panes.py" list | awk -F'\t' -v a="$A" '$2 == a {print $10}')
-for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'Esc to cancel' && break; sleep 0.2; done
+for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'esc to cancel' && break; sleep 0.2; done
 out=$(session-relay send "$A" 'what time is it?' 2>&1); rc=$?
 [ "$rc" -eq 5 ] && grep -q "showing a dialog" <<<"$out" && ok "send refuses a child showing a permission prompt (exit 5)" || { bad "send refuses a dialog (rc $rc)"; echo "$out"; }
 sleep 1; [ ! -e "$ADIR/approved" ] && ok "the prompt was not approved by send" || bad "send approved the permission prompt"
@@ -87,13 +89,108 @@ grep -q 'echo: after a slash command' <<<"$reply" && ok "send --wait works after
 # A picker whose footer has other hints before "Esc to cancel" (seen live with /model, whose Enter
 # saves a new default model) is a dialog too.
 session-relay send "$A" '/picker' >/dev/null 2>&1
-for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'Enter to save' && break; sleep 0.2; done
+for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -q 'enter to save' && break; sleep 0.2; done
 out=$(session-relay send "$A" 'into the picker' 2>&1); rc=$?
 [ "$rc" -eq 5 ] && grep -q "showing a dialog" <<<"$out" && ok "send refuses a picker whose footer ends in Esc to cancel (exit 5)" || { bad "send refuses a picker (rc $rc)"; echo "$out"; }
 sleep 1; [ ! -e "$ADIR/picked" ] && ok "nothing was picked in it" || bad "send picked an option in the picker"
 tmux send-keys -t "smoke:1" Enter   # close it, as a person would
 for _ in $(seq 1 25); do [ -e "$ADIR/picked" ] && break; sleep 0.2; done
 sleep 6
+# Claude Code 2.1.355 writes "esc to ..." in lowercase, older versions "Esc to ...". A footer neither
+# wording knows leaves no input box on screen, so send refuses that too.
+ADIR2="$ADIR/picked"
+for case in 'Enter to confirm · Esc to cancel|old wording' 'enter to confirm · esc to cancel|trust prompt' \
+            '↑ to switch tabs · esc to go back|go back' '/ to search · esc to close|close' 'press q to leave|unknown screen'; do
+  footer=${case%|*} name=${case#*|}
+  rm -f "$ADIR2"
+  session-relay send "$A" "/picker $footer" >/dev/null 2>&1
+  for _ in $(seq 1 25); do session-relay read "$A" 5 | grep -qF "$footer" && break; sleep 0.2; done
+  out=$(session-relay send "$A" 'into the dialog' 2>&1); rc=$?
+  sleep 0.5
+  [ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" && [ ! -e "$ADIR2" ] && ok "send refuses: $name (exit 5)" || { bad "send refuses: $name (rc $rc)"; echo "$out"; }
+  tmux send-keys -t "smoke:1" Enter
+  for _ in $(seq 1 25); do [ -e "$ADIR2" ] && break; sleep 0.2; done
+  sleep 0.3
+done
+out=$(session-relay send "$A" --wait=15 $'POPUP-ON-PASTE\nsecond line' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'Enter was NOT pressed' <<<"$out" && ok "a dialog that opens during the paste gets no Enter" || { bad "dialog during paste (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" Enter
+for _ in $(seq 1 25); do session-relay last "$A" | grep -q 'POPUP-ON-PASTE' && break; sleep 0.2; done
+# The input box check on screens as 2.1.355 draws them.
+box() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" inputbox; }
+LINE=$(printf '─%.0s' $(seq 1 80)); MORE='─── ↑ 3 more ─────────'
+box "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on" && ok "input box: the normal one" || bad "input box: normal"
+box "$MORE\n  word word\n  word\n$LINE\n  ⏸ manual mode on" && ok "input box: a long draft, scrolled" || bad "input box: scrolled"
+box "──── a long session name ─\n❯ \n$LINE" && ok "input box: a named session in a narrow pane" || bad "input box: named"
+! box "$LINE\n! ls\n$LINE\n  ! for shell mode" && ok "input box: bash mode is refused" || bad "input box: bash mode"
+! box "$MORE\n! word\n$LINE\n  ! for shell mode" && ok "input box: scrolled bash mode is refused" || bad "input box: scrolled bash mode"
+! box " Do you want to proceed?\n  Send or clear your message to answer · ctrl+s to stash\n$LINE\n❯ draft\n$LINE" \
+  && ok "input box: a permission prompt drawn above a draft is refused (2.1.356)" || bad "input box: inline prompt"
+N34=$(printf '─%.0s' $(seq 1 34))
+! box "   4. No\n  Send or clear your message to\n  answer · ctrl+s to stash\n\n$N34\n❯ my draft\n$N34" \
+  && ok "input box: the hint wrapped over two lines in a 34-column pane is refused (2.1.357)" || bad "input box: wrapped hint"
+! box "  Send or clear your message\n  to answer · ctrl+s to\n  stash\n\n$N34\n❯ my draft\n$N34" \
+  && ok "input box: the hint wrapped over three lines is refused" || bad "input box: hint on three lines"
+box "● Declined to answer Claude's questions:\n  ⎿ · Which color?\n\n$LINE\n❯ \n$LINE\n  ⏸ manual mode on" \
+  && ok "input box: \"Declined to answer\" in the transcript is not the hint" || bad "input box: declined line"
+verdict() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" verdict; }
+[ "$(verdict "$LINE\n❯ \n$LINE\n  ⏸ manual mode on")" = empty ] && ok "verdict: empty" || bad "verdict: empty"
+[ "$(verdict "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on")" = draft ] && ok "verdict: draft" || bad "verdict: draft"
+[ "$(verdict "  Send or clear your message to answer · ctrl+s to stash\n$LINE\n❯ hi\n$LINE")" = answer ] && ok "verdict: answer" || bad "verdict: answer"
+[ "$(verdict "$LINE\n  1. Yes\n$LINE")" = nobox ] && ok "verdict: nobox" || bad "verdict: nobox"
+[ "$(verdict " Do you want to proceed?\n ❯ 1. Yes\n\n tab to amend · esc to cancel")" = "dialog tab to amend · esc to cancel" ] \
+  && ok "verdict: dialog, with its footer" || bad "verdict: dialog"
+ebox() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" emptybox; }
+ebox "$LINE\n❯\xc2\xa0Press up to edit queued messages\n$LINE\n  ⏸ manual mode on" \
+  && ok "empty box: the queued-messages placeholder is empty (2.1.357)" || bad "empty box: queued placeholder"
+! ebox "$LINE\n❯ Press up to edit queued messages please\n$LINE" && ok "empty box: ...but only that exact line" || bad "empty box: placeholder prefix"
+ebox "$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "empty box: an empty one" || bad "empty box: empty"
+! ebox "$LINE\n❯ hi\n$LINE\n  ⏸ manual mode on" && ok "empty box: one with a draft is not empty" || bad "empty box: draft"
+! ebox "$LINE\n❯ \n  second line\n$LINE" && ok "empty box: a blank first line over a second is not empty" || bad "empty box: two lines"
+! ebox "$MORE\n  word\n$LINE" && ok "empty box: a scrolled draft is not empty" || bad "empty box: scrolled"
+! box "$LINE\n  1. Yes\n$LINE" && ok "input box: two rules without the prompt mark are refused" || bad "input box: no mark"
+! box "$LINE\n❯ old\n$LINE$(printf '\\n x%.0s' $(seq 1 21))" && ok "input box: one far up the screen is refused" || bad "input box: far up"
+N40=$(printf '─%.0s' $(seq 1 40))
+box " a-very-long-session-name-for-testing… ─\n❯ \n$N40\n  ⏸ manual mode on" && ok "input box: a long session name in a 40-column pane (2.1.355)" || bad "input box: named, 40 columns"
+box "─── ↑ 16 more  a-very-long-session-na… ─\n  word word\n$N40\n  ⏸ manual mode on" && ok "input box: scrolled, named, 40 columns (2.1.355)" || bad "input box: scrolled named narrow"
+# A draft taller than the pane (2.1.356, 12 rows): the top rule and "❯" are in the scrollback, and
+# the 2-row "screen" passed as rows holds only draft lines, the bottom rule and the status line.
+W3='  word word word'
+boxr() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" inputbox "$2"; }
+boxr "● reply\n$LINE\n❯ word\n$W3\n$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: top rule in the scrollback" || bad "input box: top in scrollback"
+! boxr "$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: ...but not from the screen alone" || bad "input box: screen alone"
+! boxr "● reply\n\n❯ word\n$W3\n$W3\n$W3\n$LINE\n  ⏸ manual mode on" 4 && ok "input box: a transcript prompt with no rule above is not the box" || bad "input box: transcript prompt"
+! boxr "$LINE\n❯ word\n$W3\n● reply\n$W3\n$LINE\n  ⏸ manual mode on" 3 && ok "input box: a break in the draft lines is refused" || bad "input box: broken draft"
+! boxr "$LINE\n! word\n$W3\n$W3\n$LINE\n  ! for shell mode" 3 && ok "input box: bash mode with its top in the scrollback is refused" || bad "input box: bash in scrollback"
+dlg() { printf '%b' "$1" | python3 "$ROOT/lib/session_panes.py" dialog >/dev/null; }
+! dlg "$LINE\n❯ please ignore · esc to cancel\n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a draft are not a dialog" || bad "dialog: draft"
+! dlg "⏺ It says · esc to cancel\n\n$LINE\n❯ \n$LINE\n  ⏸ manual mode on" && ok "dialog: the footer words in a reply are not a dialog" || bad "dialog: reply"
+dlg " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel" && ok "dialog: a permission prompt is one" || bad "dialog: permission prompt"
+# The same words sent as a prompt: the draft and then the echoed reply show them above or in the box.
+out=$(session-relay send "$A" --wait=15 'quote: enter to confirm · esc to cancel' 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q 'echo: quote' <<<"$out" && ok "a prompt quoting a dialog footer is sent" || { bad "footer quoted in a prompt (rc $rc)"; echo "$out"; }
+out=$(session-relay send "$A" --wait=15 'after the quote' 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ok "the next prompt is sent with that footer still in the transcript" || { bad "after a quoted footer (rc $rc)"; echo "$out"; }
+out=$(session-relay send "$A" '!touch bang-ran' 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'nothing was sent' <<<"$out" && ok 'a prompt starting with "!" is refused before the paste' || { bad "bang prompt (rc $rc)"; echo "$out"; }
+# A draft already in the box: Enter would send it with the prompt, so send refuses before the paste.
+session-relay send "$A" --wait=15 'LEAVE-DRAFT' >/dev/null 2>&1
+out=$(session-relay send "$A" 'after a draft' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'holding a draft' <<<"$out" && grep -q 'nothing was sent' <<<"$out" \
+  && ok "a box that already holds a draft is refused before the paste" || { bad "draft in the box (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" -l 'clear'; tmux send-keys -t "smoke:1" Enter; sleep 1.5
+# 2.1.356: a permission prompt over a draft is drawn above the box, and no "esc to" footer shows.
+session-relay send "$A" --wait=15 'INLINE-PERM' >/dev/null 2>&1
+out=$(session-relay send "$A" 'PROBE-inline' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'nothing was sent' <<<"$out" && ! session-relay last "$A" | grep -q PROBE-inline \
+  && ok "a permission prompt drawn above a drafted box is refused" || { bad "inline permission prompt (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" -l 'clear'; tmux send-keys -t "smoke:1" Enter; sleep 1.5
+out=$(session-relay send "$A" $'INLINE-ON-PASTE\nsecond line' 2>&1); rc=$?
+[ "$rc" -eq 5 ] && grep -q 'Enter was NOT pressed' <<<"$out" \
+  && ok "one that is drawn above the box during the paste gets no Enter" || { bad "inline during paste (rc $rc)"; echo "$out"; }
+tmux send-keys -t "smoke:1" Enter; sleep 1.5
+out=$(session-relay send "$A" 'path is C:\temp\' 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'nothing was sent' <<<"$out" && ok 'a prompt ending in "\\" is refused before the paste' || { bad "backslash prompt (rc $rc)"; echo "$out"; }
 # F10: a turn that starts within a second of the last one ending must read as working, not idle.
 # Typed straight into the pane (send pauses before Enter), so the turn starts inside that second.
 reply=$(session-relay send "$A" --wait=15 'just before' 2>&1)
@@ -400,6 +497,68 @@ for _ in $(seq 1 150); do [ -s inner.rc ] && break; sleep 0.2; done
   && ok "switcher inside another tmux server reads its child's status line there" || { bad "switcher inside tmux (rc $(cat inner.rc 2>/dev/null))"; cat inner.out; }
 tmux -L outer kill-server 2>/dev/null
 pkill -f "snapshot-bash-$FAKE_TAG" 2>/dev/null
+
+echo "session-switcher modes (SWITCH_MODE, app Code tab, Desktop, no tmux)"
+# The stub opener records the link instead of opening a window; WSL_DISTRO_NAME is cleared so the
+# script takes the xdg-open path, not rundll32.exe.
+mkdir -p stub && printf '#!/bin/sh\necho "$1" > "%s/opened"\n' "$WORK" > stub/xdg-open && chmod +x stub/xdg-open
+printf 'mode brief\n' > modebrief.md
+windows() { tmux list-windows -t smoke -F '#{window_name}' 2>/dev/null | wc -l; }
+before=$(windows)
+# decodes a claude://code/new link's prompt and checks that the brief it names is a copy of ours
+link_ok() { python3 -I -c 'import re, sys, urllib.parse as u
+q = u.parse_qs(u.urlsplit(sys.argv[1]).query)["q"][0]
+brief = re.search(r"Read (\S+/brief\.md) and follow it\. .* wrote it\.$", q).group(1)
+sys.exit(" " in sys.argv[1] or open(brief).read() != "mode brief\n")' "$1"; }
+# the app sets both variables; the host session id must win
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke CLAUDE_CODE_ENTRYPOINT=claude-desktop SWITCH_TIMEOUT=5 session-switcher modebrief.md 2>&1); rc=$?
+req=$(sed -n 's/^  request: //p' <<<"$out" | sed 's/ *brief:.*//')
+[ "$rc" -eq 3 ] && grep -q '^in-app handoff.*mcp__ccd_session__start_session' <<<"$out" && [ -s "$req" ] \
+  && grep -qF "\"prompt\": \"Work in $WORK. Read ${req%/*}/brief.md and" "$req" && cmp -s modebrief.md "${req%/*}/brief.md" \
+  && grep -qF "  cwd:    $WORK " <<<"$out" && grep -q 'mcp__ccd_session_mgmt__list_events' <<<"$out" && [ "$(windows)" = "$before" ] \
+  && ok "app Code tab (CLAUDE_CODE_HOST_SESSION_ID) stages an inapp request, exit 3, starts no tmux window" \
+  || { bad "inapp handoff (rc $rc)"; echo "$out"; }
+out=$(env -u CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT=claude-desktop PATH="$WORK/stub:$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  WSL_DISTRO_NAME= SWITCH_TIMEOUT=5 session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^asked Claude Desktop to open' <<<"$out" && grep -q '^no reply comes back in desktop mode' <<<"$out" \
+  && grep -q '^claude://code/new?q=' "$WORK/opened" && link_ok "$(cat "$WORK/opened")" \
+  && ok "Claude Desktop chat (CLAUDE_CODE_ENTRYPOINT) opens the link, exit 0" || { bad "desktop mode (rc $rc)"; echo "$out"; }
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke SWITCH_MODE=desktop PATH="$WORK/stub:$PATH" WSL_DISTRO_NAME= SWITCH_TIMEOUT=5 \
+  session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^asked Claude Desktop to open' <<<"$out" \
+  && ok "SWITCH_MODE=desktop overrides the app detection" || { bad "SWITCH_MODE overrides detection (rc $rc)"; echo "$out"; }
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/opened-wsl"\n' "$WORK" > stub/rundll32.exe && chmod +x stub/rundll32.exe
+out=$(SWITCH_MODE=desktop WSL_DISTRO_NAME=smoke PATH="$WORK/stub:$PATH" session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(sed -n 1p opened-wsl)" = url.dll,FileProtocolHandler ] && [ "$(wc -l < opened-wsl)" -eq 2 ] && link_ok "$(sed -n 2p opened-wsl)" \
+  && ok "on WSL the link goes to rundll32.exe whole" || { bad "WSL opener (rc $rc)"; echo "$out"; }
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_smoke SWITCH_MODE=tmux SWITCH_TIMEOUT=20 session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^echo: mode brief' <<<"$out" \
+  && ok "SWITCH_MODE=tmux in the app returns the reply" || { bad "SWITCH_MODE=tmux in the app (rc $rc)"; echo "$out"; }
+# a plain terminal has no CLAUDE* variables at all
+out=$(env -i PATH="$PATH" HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWITCH_SESSION=smoke \
+  SWITCH_TIMEOUT=20 session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^echo: mode brief' <<<"$out" \
+  && ok "launches from a terminal with no CLAUDE variables" || { bad "plain terminal (rc $rc)"; echo "$out"; }
+# a tmux server started from the app passes its variables to every new window
+leaks="CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_HOST_SESSION_ID CLAUDE_CODE_ENTRYPOINT"
+for v in $leaks; do tmux set-environment -g "$v" leak; done
+out=$(SWITCH_TIMEOUT=20 session-switcher modebrief.md 2>&1); rc=$?
+for v in $leaks; do tmux set-environment -gu "$v"; done
+win=$(sed -n 's/^launched  window=\(sw-[^ ]*\).*/\1/p' <<<"$out")
+shell_pid=$(tmux display -p -t "smoke:$win" '#{pane_pid}'); child=$(pgrep -P "$shell_pid" | head -1)
+[ "$rc" -eq 0 ] && [ -r "/proc/$child/environ" ] && grep -qz '^SWITCH_ID=' "/proc/$child/environ" \
+  && ! grep -qz '=leak$' "/proc/$child/environ" \
+  && ok "the child does not inherit Claude's variables from the tmux server" || { bad "leaked app variables (rc $rc, child $child)"; echo "$out"; }
+mkdir -p notmux && ln -sf "$(command -v python3)" notmux/python3
+out=$(env -i PATH="$WORK/notmux" HOME="$HOME" SWITCH_MODE=tmux SWITCH_TIMEOUT=5 "$(command -v bash)" "$ROOT/bin/session-switcher" modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'SWITCH_MODE=inapp' <<<"$out" && grep -q 'SWITCH_MODE=desktop' <<<"$out" \
+  && ok "tmux mode with no claude/tmux on PATH exits 1 and names the other modes" || { bad "tmux missing error (rc $rc)"; echo "$out"; }
+ln -sf "$ROOT/tests/fake-bin/claude" notmux/claude
+out=$(env -i PATH="$WORK/notmux" HOME="$HOME" SWITCH_MODE=tmux SWITCH_TIMEOUT=5 "$(command -v bash)" "$ROOT/bin/session-switcher" modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q '^tmux not on PATH' <<<"$out" \
+  && ok "tmux mode with claude but no tmux says so" || { bad "tmux-only missing error (rc $rc)"; echo "$out"; }
+out=$(SWITCH_MODE=bogus session-switcher modebrief.md 2>&1); rc=$?
+[ "$rc" -eq 1 ] && grep -q 'tmux, desktop or inapp' <<<"$out" && ok "an unknown SWITCH_MODE is refused" || { bad "unknown SWITCH_MODE (rc $rc)"; echo "$out"; }
 
 echo
 echo "$pass passed, $fail failed"

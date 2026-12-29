@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# session-board: one line per Claude Code session on this computer, whichever account it runs on,
+# the ones waiting on you first. It only shows; steer with session-relay or in the session itself.
+# Usage: session-board [--all] [--json]     (session-board --help explains the columns)
+# Account names: ~/.config/session-board/accounts (BOARD_ACCOUNTS), "<end of account id> <name>" lines.
+set -euo pipefail
+
+LIB="$(cd "$(dirname "$(readlink -f "$0")")/../lib" && pwd)"
+exec python3 "$LIB/session_board.py" "$@"

@@ -25,7 +25,7 @@
 # surely new work is waited on (a new subagent, or a new shell once no subagent shows), and the
 # reply ends with a note saying so.
 # send exits 3 if the child is held, 4 for a blast-off child without --force, 5 if it shows a
-# dialog (Enter would answer it; after a sent prompt, the reply so far is printed first), 2 on a
+# dialog or no input box (Enter might answer it; after a sent prompt, the reply so far is printed first), 2 on a
 # --wait timeout (after a sent prompt, with the reply so far), 1 if claude exits while waiting.
 # env: SWITCH_SESSION=handoff   RELAY_WAIT=600 (default --wait seconds)
 #      RELAY_BG_SETTLE=10 (--wait: once background work was seen, the quiet seconds after the
@@ -40,14 +40,42 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 # dialog_line: print the footer line of a choice dialog on the child's screen (a permission prompt,
 # the trust dialog, a question menu, a /model or /config panel) and succeed; fail when there is
-# none. Their footer line holds "Esc to cancel", "Esc to close" or "Esc to go back" as one of its
-# "·"-separated hints ("Esc to cancel · Tab to amend", "s to use this session only · Enter to save ·
-# Esc to cancel"); normal replies and the input box do not. A dialog takes Enter as "choose the highlighted option", so `send` must
-# never press Enter while one is open: on a permission prompt that option is "1. Yes", on /model
-# it saves the highlighted model as the default for new sessions.
+# none. Their footer line holds "esc to cancel", "esc to close" or "esc to go back" as one of its
+# "·"-separated hints ("enter to confirm · esc to cancel", "s to use this session only · enter to save
+# · esc to cancel"); older Claude Code writes "Esc", so either case matches. When the input box is on
+# screen only the lines under it count, so the same words in a reply or a draft are not a dialog.
+# (The input box check needs 2.1.0 or later: older versions draw ">" for "❯".)
 dialog_line() {
-  tm capture-pane -p -t "$T_PANE_ID" 2>/dev/null | tail -n 30 \
-    | grep -m1 -E '(^|·)[[:space:]]*Esc to (cancel|close|go back)[[:space:]]*(·|$)'
+  pane_text | python3 "$LIB/session_panes.py" dialog "$(pane_rows)"
+}
+# pane_text: the screen plus 60 lines of scrollback, where a draft taller than the pane puts the top
+# of the input box. pane_rows: how many of those lines are the screen.
+pane_text() { tm capture-pane -p -S -60 -t "$T_PANE_ID" 2>/dev/null; }
+pane_rows() { tm display-message -p -t "$T_PANE_ID" '#{pane_height}' 2>/dev/null || echo 0; }
+
+# blocked: succeed, with the reason in $dlg, unless Enter is safe to press: no dialog footer AND the
+# normal input box is on screen. A dialog takes Enter as "choose the highlighted option" (on a
+# permission prompt "1. Yes"; on /model it saves a new default model), so `send` presses Enter only
+# on a screen it knows; new dialog wording is refused, not missed. `blocked empty`, the check
+# before the paste, also wants the box empty: Enter would send a draft already there along with the
+# prompt, and a permission prompt that arrives over a draft is drawn above the box, not in its place.
+# One capture and one parser call, so the screen judged is as close to the Enter as it can be.
+# $why says what Enter would do there.
+blocked() {
+  local v
+  v=$(pane_text | python3 "$LIB/session_panes.py" verdict "$(pane_rows)")
+  why="Enter would pick its highlighted option, which on a permission prompt approves the command."
+  case "$v" in
+    "dialog "*) dlg="showing a dialog (${v#dialog })" ;;
+    answer) dlg='showing a prompt above its input box ("Send or clear your message to answer")'
+            why="Enter would send the text in the box and leave that prompt waiting with its first option ready." ;;
+    empty) return 1 ;;
+    draft) [ "${1:-}" = empty ] || return 1
+           dlg="holding a draft in its input box"
+           why="Enter would send that text along with the prompt. Send it or clear it (Ctrl-C once) in a terminal first." ;;
+    *) dlg="showing a screen with no input box (a dialog this version does not know?)"
+       why="Enter is pressed only on the normal input box; something else is open." ;;
+  esac
 }
 
 # busy: the child is in a turn: its state is `working` (Claude Code's "esc to interrupt" footer, or
@@ -94,6 +122,12 @@ cmd_send() {
   [ -n "$target" ] && [ "$have_text" -eq 1 ] && [ -n "$text" ] \
     || { echo 'usage: session-relay send <target> [--wait[=SECS]] [--force] "<prompt>" | -f file | -' >&2; exit 1; }
   [ -z "$wait" ] || [[ "$wait" =~ ^[0-9]+$ ]] || { echo "error: --wait takes whole seconds" >&2; exit 1; }
+  # A leading "!" switches Claude Code's input box to bash mode: Enter would run the rest as a shell
+  # command, and the box would stay in bash mode for later prompts.
+  [ "${text:0:1}" != "!" ] || { echo 'error: a prompt starting with "!" would run as a shell command in the child; nothing was sent. Start it with other text.' >&2; exit 1; }
+  # Claude Code takes a backslash before Enter as "new line", so such a prompt is never submitted
+  # and stays in the box.
+  [ "${text: -1}" != "\\" ] || { echo 'error: a prompt ending in "\" would not be submitted (Claude Code reads \ then Enter as a new line); nothing was sent. End it with other text.' >&2; exit 1; }
 
   resolve_target "$target"
   if [ "$T_STATE" = held ]; then
@@ -124,9 +158,9 @@ cmd_send() {
     done
   fi
 
-  if dlg=$(dialog_line); then
-    echo "error: $T_TARGET is showing a dialog (${dlg#"${dlg%%[![:space:]]*}"}); nothing was sent." >&2
-    echo "Enter would pick its highlighted option, which on a permission prompt approves the command." >&2
+  if blocked empty; then
+    echo "error: $T_TARGET is $dlg; nothing was sent." >&2
+    echo "$why" >&2
     echo "See it with: session-relay read $T_TARGET. Answer it in a terminal (tmux -L $T_SOCKET attach -t $(sed 's|^.*/||; s|:[^:]*$||' <<<"$T_TARGET"))." >&2
     exit 5
   fi
@@ -145,9 +179,10 @@ cmd_send() {
   tm paste-buffer -p -d -b "$buf" -t "$T_PANE_ID"
   sleep 0.5   # let the TUI finish taking the paste before the submitting Enter
   # A dialog can open between the check above and now (the child was mid-turn). Look again.
-  if dlg=$(dialog_line); then
-    echo "error: $T_TARGET opened a dialog while the prompt was being pasted; Enter was NOT pressed." >&2
-    echo "See it with: session-relay read $T_TARGET. Answer it in a terminal, then send again." >&2
+  if blocked; then
+    echo "error: after the paste $T_TARGET is $dlg; Enter was NOT pressed." >&2
+    echo "The prompt is still in its input box. See it with: session-relay read $T_TARGET. In a terminal," \
+         "answer the dialog and clear the box (Ctrl-C once), then send again." >&2
     exit 5
   fi
   tm send-keys -t "$T_PANE_ID" Enter

@@ -1,5 +1,7 @@
 # Session Board
 
+> The board (section 1) is built as `bin/session-board`, on `claude agents --json` rather than as `session-switcher ls`. The spike and the inbox are not built.
+
 Handoff for the next session. Written 2026-10-27 from an idea-refine pass on session-switcher.
 
 ## Problem Statement
